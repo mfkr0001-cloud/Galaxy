@@ -48,7 +48,7 @@
       "artifactName": "Galaxy-${version}-Windows-${arch}.${ext}"
     },
     "nsis": {
-      "oneClick": true,
+      "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true
     }
