@@ -22,6 +22,15 @@ function markdownToHtml(value) {
   blocks.forEach((html, index) => { source = source.replace(`@@CODE${index}@@`, html); });
   return source;
 }
+function iconSvg(name) {
+  const paths = {
+    copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
+    speaker: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+    mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8"/>',
+    check: '<path d="m5 12 4 4L19 6"/>'
+  };
+  return `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name] || ''}</svg>`;
+}
 function renderMessage(role, text, images = []) {
   const messages = $('messages'); const welcome = messages.querySelector('.welcome'); if (welcome) welcome.remove();
   const bubble = document.createElement('article'); bubble.className = `bubble ${role}`;
@@ -30,9 +39,13 @@ function renderMessage(role, text, images = []) {
   bubble.append(who, content);
   for (const image of images) { const img = document.createElement('img'); img.className = 'bubble-image'; img.alt = 'Изображение Galaxy'; img.src = image; bubble.append(img); }
   const actions = document.createElement('div'); actions.className = 'bubble-actions';
-  const copy = document.createElement('button'); copy.textContent = 'Копировать'; copy.addEventListener('click', () => navigator.clipboard?.writeText(text || ''));
+  const copy = document.createElement('button'); copy.type = 'button'; copy.className = 'icon-action'; copy.title = 'Копировать ответ'; copy.setAttribute('aria-label', 'Копировать ответ'); copy.innerHTML = iconSvg('copy');
+  copy.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(text || ''); copy.innerHTML = iconSvg('check'); copy.title = 'Скопировано'; setTimeout(() => { copy.innerHTML = iconSvg('copy'); copy.title = 'Копировать ответ'; }, 1200); }
+    catch { const area = document.createElement('textarea'); area.value = text || ''; document.body.append(area); area.select(); document.execCommand('copy'); area.remove(); }
+  });
   actions.append(copy);
-  if (role === 'assistant') { const speak = document.createElement('button'); speak.textContent = 'Озвучить'; speak.addEventListener('click', () => speakText(text)); actions.append(speak); }
+  if (role === 'assistant' && text) { const speak = document.createElement('button'); speak.type = 'button'; speak.className = 'icon-action'; speak.title = 'Озвучить ответ'; speak.setAttribute('aria-label', 'Озвучить ответ'); speak.innerHTML = iconSvg('speaker'); speak.addEventListener('click', () => speakText(text)); actions.append(speak); }
   bubble.append(actions); messages.append(bubble); messages.scrollTop = messages.scrollHeight; return bubble;
 }
 function addToChat(role, text, images = []) {
@@ -75,17 +88,23 @@ function updateAttachmentPreview() {
   state.attachments.forEach((file, index) => { const chip = document.createElement('div'); chip.className = 'attachment-chip'; const name = document.createElement('span'); name.textContent = `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`; const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '×'; remove.setAttribute('aria-label','Удалить файл'); remove.addEventListener('click', () => { state.attachments.splice(index,1); updateAttachmentPreview(); }); chip.append(name, remove); box.append(chip); });
 }
 function readFile(file) {
-  return new Promise((resolve,reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; if (file.type.startsWith('image/')) reader.readAsDataURL(file); else reader.readAsText(file); });
+  return new Promise((resolve,reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    const textLike = file.type.startsWith('text/') || ['application/json','application/xml','application/x-yaml'].includes(file.type) || /\.(txt|md|csv|json|js|ts|jsx|tsx|html|css|scss|py|cpp|h|hpp|c|java|kt|xml|ya?ml|log|ini|toml|sql|sh|bat|ps1|gradle|properties|svg|tex|rtf)$/i.test(file.name);
+    if (file.type.startsWith('image/') || !textLike) reader.readAsDataURL(file);
+    else reader.readAsText(file);
+  });
 }
 $('file-input').addEventListener('change', async event => {
   const files = [...event.target.files]; event.target.value = '';
   for (const file of files) {
+    if (state.attachments.length >= 5) { alert('Можно прикрепить не более 5 файлов к одному сообщению.'); break; }
     if (state.attachments.reduce((sum, item) => sum + item.size, 0) + file.size > 9 * 1024 * 1024) { alert('Общий размер вложений в одном сообщении не должен превышать 9 МБ.'); break; }
     if (file.size > 5 * 1024 * 1024) { alert(`${file.name}: максимальный размер файла — 5 МБ.`); continue; }
-    const textLike = /^(text\/|application\/(json|xml))/.test(file.type) || /\.(txt|md|csv|json|js|ts|html|css|py|cpp|h|c|java|xml|ya?ml|log)$/i.test(file.name);
-    const documentLike = file.type === 'application/pdf' || /\.pdf$/i.test(file.name) || /\.docx$/i.test(file.name);
-    if (!file.type.startsWith('image/') && !textLike && !documentLike) { alert(`${file.name}: формат пока не поддерживается. Можно добавить изображение, PDF, DOCX или текстовый файл.`); continue; }
-    try { state.attachments.push({ name: file.name, type: file.type || (textLike ? 'text/plain' : 'application/octet-stream'), size: file.size, data: (documentLike ? await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(file);}) : await readFile(file)) }); }
+    const textLike = file.type.startsWith('text/') || ['application/json','application/xml','application/x-yaml'].includes(file.type) || /\.(txt|md|csv|json|js|ts|jsx|tsx|html|css|scss|py|cpp|h|hpp|c|java|kt|xml|ya?ml|log|ini|toml|sql|sh|bat|ps1|gradle|properties|svg|tex|rtf)$/i.test(file.name);
+    try { state.attachments.push({ name: file.name, type: file.type || (textLike ? 'text/plain' : 'application/octet-stream'), size: file.size, data: await readFile(file) }); }
     catch { alert(`Не удалось прочитать ${file.name}.`); }
   }
   updateAttachmentPreview();
@@ -122,17 +141,56 @@ async function loadMemories() {
 $('memory-form').addEventListener('submit', async event => { event.preventDefault(); const content=$('memory-content').value.trim(); if(!content)return; try { const response=await fetch(`${API_BASE}/api/memory`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content,category:$('memory-category').value})}); if(!response.ok)throw new Error(); $('memory-content').value=''; loadMemories(); } catch { alert('Не удалось сохранить запись.'); } });
 
 function loadSettings() {
-  $('theme-setting').value=localStorage.getItem('galaxy.theme')||'dark'; $('accent-setting').value=localStorage.getItem('galaxy.accent')||'purple'; $('speak-setting').checked=localStorage.getItem('galaxy.speak')==='true'; $('memory-setting').checked=localStorage.getItem('galaxy.useMemory')!=='false'; $('default-mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').value=$('default-mode').value;
+  $('theme-setting').value=localStorage.getItem('galaxy.theme')||'dark'; $('accent-setting').value=localStorage.getItem('galaxy.accent')||'purple'; $('speak-setting').checked=localStorage.getItem('galaxy.speak')==='true'; $('memory-setting').checked=localStorage.getItem('galaxy.useMemory')!=='false'; $('default-mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').value=$('default-mode').value; $('recognition-language').value=localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU'; $('voice-rate').value=localStorage.getItem('galaxy.voiceRate')||'1';
   if ('speechSynthesis' in window) { const voices=speechSynthesis.getVoices(); const select=$('voice-setting'); const saved=localStorage.getItem('galaxy.voice')||''; select.innerHTML='<option value="">Системный голос</option>'; voices.forEach(v=>{const option=document.createElement('option');option.value=v.name;option.textContent=`${v.name} (${v.lang})`;select.append(option);}); select.value=saved; }
 }
 function applyAppearance(){ document.body.classList.toggle('light',localStorage.getItem('galaxy.theme')==='light'); document.body.classList.remove('accent-blue','accent-pink','accent-green'); const accent=localStorage.getItem('galaxy.accent'); if(accent&&accent!=='purple')document.body.classList.add(`accent-${accent}`); }
-$('theme-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.theme',e.target.value);applyAppearance();}); $('accent-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.accent',e.target.value);applyAppearance();}); $('speak-setting').addEventListener('change',e=>localStorage.setItem('galaxy.speak',String(e.target.checked))); $('memory-setting').addEventListener('change',e=>localStorage.setItem('galaxy.useMemory',String(e.target.checked))); $('default-mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('mode').value=e.target.value;}); $('mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('default-mode').value=e.target.value;}); $('voice-setting').addEventListener('change',e=>localStorage.setItem('galaxy.voice',e.target.value));
-function speakText(text){ if(!('speechSynthesis' in window)){alert('Озвучивание не поддерживается в этом приложении.');return;} speechSynthesis.cancel(); const utterance=new SpeechSynthesisUtterance(text); const selected=localStorage.getItem('galaxy.voice'); const voice=speechSynthesis.getVoices().find(v=>v.name===selected); if(voice)utterance.voice=voice; utterance.lang=voice?.lang||'ru-RU'; speechSynthesis.speak(utterance); }
+$('theme-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.theme',e.target.value);applyAppearance();}); $('accent-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.accent',e.target.value);applyAppearance();}); $('speak-setting').addEventListener('change',e=>localStorage.setItem('galaxy.speak',String(e.target.checked))); $('memory-setting').addEventListener('change',e=>localStorage.setItem('galaxy.useMemory',String(e.target.checked))); $('default-mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('mode').value=e.target.value;}); $('mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('default-mode').value=e.target.value;}); $('voice-setting').addEventListener('change',e=>localStorage.setItem('galaxy.voice',e.target.value)); $('recognition-language').addEventListener('change',e=>localStorage.setItem('galaxy.recognitionLanguage',e.target.value)); $('voice-rate').addEventListener('input',e=>localStorage.setItem('galaxy.voiceRate',e.target.value));
+function speechPlainText(text) {
+  return String(text || '').replace(/```[\s\S]*?```/g, ' Блок кода. ').replace(/`([^`]+)`/g, '$1').replace(/!\[[^\]]*\]\([^)]*\)/g, ' Изображение. ').replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1').replace(/https?:\/\/\S+/g, ' ссылка ').replace(/[#>*_~]/g, '').replace(/\s+/g, ' ').trim();
+}
+function speakText(text){
+  if(!('speechSynthesis' in window)){alert('Озвучивание не поддерживается в этом приложении.');return;}
+  speechSynthesis.cancel();
+  const clean = speechPlainText(text);
+  if (!clean) return;
+  const utterance=new SpeechSynthesisUtterance(clean);
+  const selected=localStorage.getItem('galaxy.voice');
+  const voice=speechSynthesis.getVoices().find(v=>v.name===selected);
+  if(voice)utterance.voice=voice;
+  utterance.lang=voice?.lang||localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU';
+  utterance.rate=Number(localStorage.getItem('galaxy.voiceRate')||1);
+  speechSynthesis.speak(utterance);
+}
 $('test-voice').addEventListener('click',()=>speakText('Привет! Я Galaxy. Проверка голосовых настроек.')); $('open-memory').addEventListener('click',()=>showPage('memory'));
 if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged=()=>{if(!$('settings-page').classList.contains('hidden'))loadSettings();};
-$('voice-input').addEventListener('click',()=>{ const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition; if(!SpeechRecognition){alert('Голосовой ввод не поддерживается этим браузером.');return;} if(state.recognition){state.recognition.stop();state.recognition=null;return;} const recognition=new SpeechRecognition();state.recognition=recognition;recognition.lang='ru-RU';recognition.interimResults=false;recognition.onresult=e=>{$('message-input').value+=($('message-input').value?' ':'')+e.results[0][0].transcript;};recognition.onerror=()=>alert('Не удалось распознать речь.');recognition.onend=()=>state.recognition=null;recognition.start(); });
+$('voice-input').innerHTML = iconSvg('mic'); $('voice-input').title = 'Голосовой ввод'; $('voice-input').setAttribute('aria-label', 'Голосовой ввод'); $('voice-input').addEventListener('click',()=>{ const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition; if(!SpeechRecognition){alert('Голосовой ввод не поддерживается этим браузером.');return;} if(state.recognition){state.recognition.stop();state.recognition=null;$('voice-input').classList.remove('recording');return;} const recognition=new SpeechRecognition();state.recognition=recognition;$('voice-input').classList.add('recording');recognition.lang=localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU';recognition.interimResults=false;recognition.onresult=e=>{$('message-input').value+=($('message-input').value?' ':'')+e.results[0][0].transcript;};recognition.onerror=()=>alert('Не удалось распознать речь.');recognition.onend=()=>{state.recognition=null;$('voice-input').classList.remove('recording');};recognition.start(); });
 
 $('image-tool').addEventListener('click',()=>{$('image-modal').classList.remove('hidden');$('image-prompt').focus();}); $('close-image-modal').addEventListener('click',()=>$('image-modal').classList.add('hidden')); $('image-modal').addEventListener('click',e=>{if(e.target===$('image-modal'))$('image-modal').classList.add('hidden');});
 $('generate-image').addEventListener('click',async()=>{ const prompt=$('image-prompt').value.trim(); if(!prompt){$('image-status').textContent='Сначала опиши изображение.';return;} const button=$('generate-image');button.disabled=true;$('image-status').textContent='Создаю изображение…'; try{const response=await fetch(`${API_BASE}/api/images/generate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Ошибка генерации.');const src=data.url||(data.b64?`data:${data.mimeType||'image/png'};base64,${data.b64}`:'');if(!src)throw new Error('Модель не вернула изображение.');if(!currentChat())newChat();addToChat('user',`Создать изображение: ${prompt}`);const bubble=renderMessage('assistant','Готово. Вот созданное изображение:',[src]);const chat=currentChat();chat.messages.push({role:'assistant',text:'Готово. Вот созданное изображение:',images:[src]});saveState();$('image-modal').classList.add('hidden');$('image-status').textContent='';}catch(error){$('image-status').textContent=error.message;}finally{button.disabled=false;} });
+
+// File Studio: ask the configured text model to create a file and download it locally.
+$('file-create-tool').addEventListener('click',()=>{$('file-modal').classList.remove('hidden');$('file-prompt').focus();});
+$('close-file-modal').addEventListener('click',()=>$('file-modal').classList.add('hidden'));
+$('file-modal').addEventListener('click',e=>{if(e.target===$('file-modal'))$('file-modal').classList.add('hidden');});
+$('generate-file').addEventListener('click',async()=>{
+  const prompt=$('file-prompt').value.trim();
+  const filename=$('file-name').value.trim()||'result.txt';
+  if(!prompt){$('file-status').textContent='Опиши содержимое файла.';return;}
+  if(/[\\/:*?"<>|]/.test(filename)||filename==='.'||filename==='..'){$('file-status').textContent='Укажи допустимое имя файла.';return;}
+  const button=$('generate-file');button.disabled=true;$('file-status').textContent='Galaxy создаёт файл…';
+  try{
+    const response=await fetch(`${API_BASE}/api/files/generate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt,filename})});
+    const data=await response.json();if(!response.ok)throw new Error(data.error||'Не удалось создать файл.');
+    const blob=new Blob([data.content],{type:data.mimeType||'text/plain;charset=utf-8'});
+    const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=data.filename||filename;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);
+    $('file-status').textContent=`Файл ${data.filename||filename} создан и сохранён.`;
+    if(!currentChat())newChat();
+    addToChat('user',`Создать файл ${filename}: ${prompt}`);
+    addToChat('assistant',`Файл **${data.filename||filename}** создан. Загрузка началась. Проверь содержимое перед запуском или использованием.`);
+  }catch(error){$('file-status').textContent=error.message;}
+  finally{button.disabled=false;}
+});
+
 async function checkServer(){try{const response=await fetch(`${API_BASE}/api/health`);const data=await response.json();$('connection-label').textContent=data.status==='running'?'Сервер подключён':'Сервер недоступен';$('server-info').textContent=data.status==='running'?'Подключён':'Недоступен';$('server-info').style.color=data.status==='running'?'#a8e0bd':'#e6a0a0';}catch{$('connection-label').textContent='Нет подключения';$('server-info').textContent='Недоступен';$('server-info').style.color='#e6a0a0';}}
 loadState(); if(!currentChat())newChat(); else {renderChat();renderHistory();} applyAppearance(); checkServer();
