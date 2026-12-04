@@ -121,8 +121,10 @@ async function onlineReply(message, memories, attachments = [], useMemory = true
       const base64 = file.data.split(",").pop();
       const extracted = await mammoth.extractRawText({ buffer: Buffer.from(base64, "base64") });
       userContent.push({ type: "text", text: `\n\nТекст DOCX-файла ${String(file.name || "document.docx").slice(0, 120)}:\n${String(extracted.value || "").slice(0, 120000)}` });
-    } else if (typeof file.data === "string") {
-      userContent.push({ type: "text", text: `\n\nСодержимое файла ${String(file.name || "file").slice(0, 120)}:\n${file.data.slice(0, 120000)}` });
+    } else if (typeof file.data === "string" && !file.data.startsWith("data:")) {
+      userContent.push({ type: "text", text: `\n\nТекст файла ${String(file.name || "file").slice(0, 120)}:\n${file.data.slice(0, 120000)}` });
+    } else {
+      userContent.push({ type: "text", text: `\n\nПользователь прикрепил файл «${String(file.name || "без имени").slice(0, 160)}» (тип: ${String(file.type || "неизвестен").slice(0, 100)}, размер: ${Math.max(0, Number(file.size) || 0)} байт). Формат не поддерживается встроенным анализатором Galaxy, поэтому содержимое файла недоступно. Не утверждай, что прочитал его; объясни это пользователю.` });
     }
   }
 
@@ -192,7 +194,8 @@ app.delete("/api/memory/:id", async (req, res) => {
 app.post("/api/chat", async (req, res) => {
   const message = String(req.body.message || "").trim();
   const mode = req.body.mode === "offline" ? "offline" : "online";
-  const attachments = Array.isArray(req.body.attachments) ? req.body.attachments.slice(0, 5) : [];
+  const attachments = Array.isArray(req.body.attachments) ? req.body.attachments : [];
+  if (attachments.length > 5) return res.status(400).json({ error: "За одно сообщение можно прикрепить не более 5 файлов." });
   const attachmentBytes = attachments.reduce((sum, file) => sum + (file && typeof file.data === "string" ? file.data.length : 0), 0);
   if (attachmentBytes > 13_000_000) return res.status(413).json({ error: "Общий размер вложений слишком большой. Отправь меньше файлов." });
   const useMemory = req.body.useMemory !== false;
@@ -218,6 +221,60 @@ app.post("/api/chat", async (req, res) => {
   } catch (error) {
     console.error("Chat error:", error.message);
     res.status(502).json({ error: "Не удалось получить ответ от онлайн-модели. Проверь настройки AI-провайдера.", details: process.env.NODE_ENV === "development" ? error.message : undefined });
+  }
+});
+
+
+// Generate text-based source/config/document files. Binary formats need dedicated builders.
+app.post("/api/files/generate", async (req, res) => {
+  const prompt = String(req.body.prompt || "").trim();
+  const requestedName = String(req.body.filename || "result.txt").trim().slice(0, 100);
+  if (!prompt) return res.status(400).json({ error: "Опиши, что должно быть в файле." });
+  if (prompt.length > 6000) return res.status(400).json({ error: "Описание слишком длинное (максимум 6000 символов)." });
+  if (!requestedName || /[\\/:*?"<>|]/.test(requestedName) || requestedName === "." || requestedName === "..") {
+    return res.status(400).json({ error: "Недопустимое имя файла." });
+  }
+  const binaryExtensions = new Set(["exe", "dll", "so", "apk", "aab", "zip", "7z", "rar", "png", "jpg", "jpeg", "webp", "gif", "pdf", "docx", "xlsx", "pptx", "psd", "mp3", "mp4", "wav", "geode"]);
+  const requestedExtension = requestedName.includes(".") ? requestedName.split(".").pop().toLowerCase() : "";
+  if (binaryExtensions.has(requestedExtension)) {
+    return res.status(422).json({ error: `Формат .${requestedExtension} является бинарным. Для него нужен отдельный генератор или инструмент сборки; текстовый ИИ не должен выдавать обычный текст за готовый бинарный файл.` });
+  }
+  const apiKey = process.env.AI_API_KEY;
+  if (!apiKey) return res.status(503).json({ error: "На сервере не настроен AI_API_KEY." });
+  const baseUrl = (process.env.AI_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/$/, "");
+  const model = process.env.AI_MODEL || "openrouter/free";
+  try {
+    const response = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        temperature: 0.2,
+        messages: [
+          { role: "system", content: "Ты генератор файлов Galaxy. Создавай точное содержимое запрошенного ТЕКСТОВОГО файла: исходный код, конфиги, разметку, документацию, CSV, SQL и другие текстовые форматы. Верни только содержимое файла, без Markdown-ограждений, пояснений и вступления. Если формат бинарный (например APK, EXE, ZIP, PNG, PSD), не имитируй его содержимое: объясни в ответе, что нужен отдельный инструмент сборки/генерации. Не включай вредоносный код, кражу данных, скрытое наблюдение или обход защиты." },
+          { role: "user", content: `Создай файл с именем ${requestedName}. Требования:\n${prompt}\nВерни только содержимое файла.` }
+        ]
+      })
+    });
+    if (!response.ok) {
+      const detail = await response.text();
+      console.error("File generation provider error:", response.status, detail.slice(0, 400));
+      return res.status(502).json({ error: "Модель не смогла создать файл. Проверь подключение и лимиты AI-провайдера." });
+    }
+    const data = await response.json();
+    let content = data.choices?.[0]?.message?.content;
+    if (Array.isArray(content)) content = content.map(part => part.text || "").join("\n");
+    if (typeof content !== "string" || !content.trim()) return res.status(502).json({ error: "Модель вернула пустой файл." });
+    content = content.replace(/^```[^\n]*\n/, "").replace(/\n```\s*$/, "");
+    if (/не могу создать|бинарн|нужен отдельный инструмент|cannot create/i.test(content.slice(0, 500)) && content.length < 1200) {
+      return res.status(422).json({ error: content.trim() });
+    }
+    const ext = requestedName.split(".").pop().toLowerCase();
+    const mimeMap = { txt:"text/plain", md:"text/markdown", html:"text/html", htm:"text/html", css:"text/css", js:"text/javascript", json:"application/json", xml:"application/xml", csv:"text/csv", svg:"image/svg+xml", py:"text/x-python", java:"text/x-java-source", c:"text/x-c", cpp:"text/x-c++src", h:"text/x-chdr", sql:"application/sql", yml:"text/yaml", yaml:"text/yaml", sh:"text/x-shellscript", ts:"text/typescript", tsx:"text/typescript", jsx:"text/javascript", toml:"application/toml", ini:"text/plain", log:"text/plain" };
+    res.json({ filename: requestedName, mimeType: mimeMap[ext] || "text/plain;charset=utf-8", content });
+  } catch (error) {
+    console.error("File generation error:", error.message);
+    res.status(502).json({ error: "Не удалось подключиться к модели для создания файла." });
   }
 });
 
