@@ -13,6 +13,15 @@ const pool = process.env.DATABASE_URL
     })
   : null;
 
+// Desktop (file://) and Capacitor apps call the hosted API from another origin.
+// CORS is not authentication: keep personal data out until account protection is added.
+app.use((req, res, next) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  if (req.method === "OPTIONS") return res.sendStatus(204);
+  next();
+});
 app.use(express.json({ limit: "1mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 

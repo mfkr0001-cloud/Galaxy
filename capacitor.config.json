@@ -1,0 +1,6 @@
+{
+  "appId": "com.galaxy.assistant",
+  "appName": "Galaxy",
+  "webDir": "public",
+  "bundledWebRuntime": false
+}
