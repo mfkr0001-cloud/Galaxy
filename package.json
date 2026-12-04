@@ -1,3 +1,4 @@
+
 {
   "name": "galaxy-personal-ai",
   "version": "0.2.0",
@@ -7,7 +8,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "build:windows": "electron-builder --win nsis --x64",
+    "build:windows": "electron-builder --win nsis --x64 --publish never",
     "cap:add:android": "cap add android",
     "cap:sync": "cap sync android"
   },
