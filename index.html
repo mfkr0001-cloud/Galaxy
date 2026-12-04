@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#160d29">
+  <title>Galaxy — Personal AI</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">✦</div>
+        <div><strong>Galaxy</strong><small>PERSONAL AI</small></div>
+      </div>
+      <button class="nav active" data-page="chat">◉ <span>Чат</span></button>
+      <button class="nav" data-page="memory">▤ <span>Память</span></button>
+      <div class="sidebar-bottom">
+        <div class="status"><i></i> Сервер подключён</div>
+        <small>Galaxy Starter 0.1</small>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div><span class="eyebrow">PERSONAL INTELLIGENCE</span><h1 id="page-title">Galaxy Chat</h1></div>
+        <label class="mode-wrap">Режим
+          <select id="mode">
+            <option value="online">Онлайн</option>
+            <option value="offline">Офлайн</option>
+          </select>
+        </label>
+      </header>
+
+      <section id="chat-page" class="page chat-page">
+        <div id="messages" class="messages">
+          <div class="welcome">
+            <div class="welcome-orb">✦</div>
+            <h2>Привет, я Galaxy.</h2>
+            <p>Твой персональный ИИ-помощник. С чего начнём?</p>
+          </div>
+        </div>
+        <form id="chat-form" class="composer">
+          <textarea id="message-input" rows="1" placeholder="Напиши сообщение Galaxy..." maxlength="8000"></textarea>
+          <button type="submit" aria-label="Отправить">➤</button>
+        </form>
+        <p class="hint">Не добавляй в память пароли, ключи API и другие секреты.</p>
+      </section>
+
+      <section id="memory-page" class="page memory-page hidden">
+        <div class="memory-intro">
+          <div class="memory-symbol">▤</div>
+          <div><h2>Память Galaxy</h2><p>Сохраняй полезные факты, чтобы Galaxy мог учитывать их в следующих разговорах.</p></div>
+        </div>
+        <form id="memory-form" class="memory-form">
+          <input id="memory-content" maxlength="2000" placeholder="Например: мой текущий проект — Galaxy" required>
+          <select id="memory-category">
+            <option value="general">Общее</option>
+            <option value="preference">Предпочтение</option>
+            <option value="project">Проект</option>
+            <option value="task">Задача</option>
+          </select>
+          <button type="submit">Сохранить</button>
+        </form>
+        <div id="memory-list" class="memory-list"></div>
+      </section>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>
