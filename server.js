@@ -3,6 +3,9 @@ const path = require("path");
 const { Pool } = require("pg");
 const pdfParse = require("pdf-parse");
 const mammoth = require("mammoth");
+const crypto = require("crypto");
+const { OAuth2Client } = require("google-auth-library");
+const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
 const app = express();
 const PORT = process.env.PORT || 10000;
@@ -27,58 +30,86 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: "15mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
+
+function signSession(payload) {
+  const secret = process.env.SESSION_SECRET;
+  if (!secret || secret.length < 32) throw new Error("SESSION_SECRET must contain at least 32 characters");
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const body = Buffer.from(JSON.stringify({ ...payload, exp: Math.floor(Date.now()/1000) + 7*24*60*60 })).toString("base64url");
+  const input = `${header}.${body}`;
+  const signature = crypto.createHmac("sha256", secret).update(input).digest("base64url");
+  return `${input}.${signature}`;
+}
+function readSession(token) {
+  try {
+    const [header, body, signature] = String(token || "").split(".");
+    if (!header || !body || !signature) return null;
+    const input = `${header}.${body}`;
+    const expected = crypto.createHmac("sha256", process.env.SESSION_SECRET || "").update(input).digest();
+    const actual = Buffer.from(signature, "base64url");
+    if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) return null;
+    const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+    return payload.exp > Math.floor(Date.now()/1000) ? payload : null;
+  } catch { return null; }
+}
+function auth(req, _res, next) {
+  const value = req.headers.authorization || "";
+  req.user = value.startsWith("Bearer ") ? readSession(value.slice(7)) : null;
+  next();
+}
+function requireUser(req, res, next) {
+  if (!req.user?.sub) return res.status(401).json({ error: "Войди через Google, чтобы использовать облачную историю и память." });
+  next();
+}
+app.use(auth);
+
 async function initDb() {
   if (!pool) {
     console.warn("DATABASE_URL is not set. Memory will be temporary and reset when the server restarts.");
     return;
   }
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS galaxy_memory (
-      id BIGSERIAL PRIMARY KEY,
-      content TEXT NOT NULL,
-      category TEXT NOT NULL DEFAULT 'general',
+    CREATE TABLE IF NOT EXISTS galaxy_users (
+      google_sub TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT, picture TEXT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
+    );
+    CREATE TABLE IF NOT EXISTS galaxy_memory (
+      id BIGSERIAL PRIMARY KEY, user_id TEXT, content TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'general', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    ALTER TABLE galaxy_memory ADD COLUMN IF NOT EXISTS user_id TEXT;
+    CREATE INDEX IF NOT EXISTS galaxy_memory_user_idx ON galaxy_memory(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS galaxy_chats (
+      id TEXT NOT NULL, user_id TEXT NOT NULL, title TEXT NOT NULL,
+      messages JSONB NOT NULL DEFAULT '[]'::jsonb, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY(user_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS galaxy_chats_user_idx ON galaxy_chats(user_id, updated_at DESC);
   `);
 }
 
 const temporaryMemory = [];
 
-async function getMemories() {
-  if (pool) {
-    const result = await pool.query(
-      "SELECT id, content, category, created_at FROM galaxy_memory ORDER BY created_at DESC LIMIT 100"
-    );
-    return result.rows;
-  }
-  return temporaryMemory.slice(-100).reverse();
+async function getMemories(userId) {
+  if (!userId) return [];
+  if (!pool) return [];
+  const result = await pool.query(
+    "SELECT id, content, category, created_at FROM galaxy_memory WHERE user_id = $1 ORDER BY created_at DESC LIMIT 100",
+    [userId]
+  );
+  return result.rows;
 }
-
-async function saveMemory(content, category = "general") {
-  if (pool) {
-    const result = await pool.query(
-      "INSERT INTO galaxy_memory(content, category) VALUES($1, $2) RETURNING id, content, category, created_at",
-      [content, category]
-    );
-    return result.rows[0];
-  }
-  const item = {
-    id: Date.now() + Math.random(),
-    content,
-    category,
-    created_at: new Date().toISOString()
-  };
-  temporaryMemory.push(item);
-  return item;
+async function saveMemory(userId, content, category = "general") {
+  if (!pool) throw new Error("PostgreSQL is required for account memory.");
+  const result = await pool.query(
+    "INSERT INTO galaxy_memory(user_id, content, category) VALUES($1, $2, $3) RETURNING id, content, category, created_at",
+    [userId, content, category]
+  );
+  return result.rows[0];
 }
-
-async function deleteMemory(id) {
-  if (pool) {
-    await pool.query("DELETE FROM galaxy_memory WHERE id = $1", [id]);
-    return;
-  }
-  const index = temporaryMemory.findIndex(item => String(item.id) === String(id));
-  if (index >= 0) temporaryMemory.splice(index, 1);
+async function deleteMemory(userId, id) {
+  if (!pool) throw new Error("PostgreSQL is required for account memory.");
+  await pool.query("DELETE FROM galaxy_memory WHERE user_id = $1 AND id = $2", [userId, id]);
 }
 
 function localReply(message, memories) {
@@ -151,6 +182,54 @@ async function onlineReply(message, memories, attachments = [], useMemory = true
   return "Не удалось получить ответ от модели.";
 }
 
+
+app.post("/api/auth/google", async (req, res) => {
+  try {
+    const credential = String(req.body.credential || "");
+    if (!credential || !process.env.GOOGLE_CLIENT_ID || !process.env.SESSION_SECRET) {
+      return res.status(503).json({ error: "Google-вход ещё не настроен на сервере." });
+    }
+    const ticket = await googleClient.verifyIdToken({ idToken: credential, audience: process.env.GOOGLE_CLIENT_ID });
+    const p = ticket.getPayload();
+    if (!p?.sub || !p.email || !p.email_verified) return res.status(401).json({ error: "Google не подтвердил этот аккаунт." });
+    if (!pool) return res.status(503).json({ error: "Для аккаунтов и облачных чатов требуется PostgreSQL (DATABASE_URL)." });
+    await pool.query(
+      `INSERT INTO galaxy_users(google_sub,email,name,picture) VALUES($1,$2,$3,$4)
+       ON CONFLICT(google_sub) DO UPDATE SET email=EXCLUDED.email,name=EXCLUDED.name,picture=EXCLUDED.picture`,
+      [p.sub, p.email, p.name || "", p.picture || ""]
+    );
+    const token = signSession({ sub: p.sub, email: p.email, name: p.name || "", picture: p.picture || "" });
+    res.json({ token, user: { email: p.email, name: p.name || "", picture: p.picture || "" } });
+  } catch (error) {
+    console.error("Google auth error:", error.message);
+    res.status(401).json({ error: "Не удалось подтвердить вход через Google. Проверь OAuth Client ID." });
+  }
+});
+app.get("/api/auth/me", requireUser, (req,res) => {
+  res.json({ user: { email:req.user.email, name:req.user.name, picture:req.user.picture } });
+});
+app.get("/api/chats", requireUser, async (req,res) => {
+  if (!pool) return res.status(503).json({error:"PostgreSQL не настроен."});
+  const result = await pool.query("SELECT id,title,messages,updated_at FROM galaxy_chats WHERE user_id=$1 ORDER BY updated_at DESC LIMIT 100", [req.user.sub]);
+  res.json({ chats: result.rows.map(r=>({id:r.id,title:r.title,messages:r.messages,createdAt:new Date(r.updated_at).getTime()})) });
+});
+app.put("/api/chats/:id", requireUser, async (req,res) => {
+  if (!pool) return res.status(503).json({error:"PostgreSQL не настроен."});
+  const id=String(req.params.id).slice(0,100), title=String(req.body.title||"Новый чат").slice(0,120);
+  const messages=Array.isArray(req.body.messages)?req.body.messages.slice(-300):[];
+  await pool.query(
+    `INSERT INTO galaxy_chats(id,user_id,title,messages) VALUES($1,$2,$3,$4::jsonb)
+     ON CONFLICT(user_id,id) DO UPDATE SET title=EXCLUDED.title,messages=EXCLUDED.messages,updated_at=NOW()`,
+    [id,req.user.sub,title,JSON.stringify(messages)]
+  );
+  res.json({success:true});
+});
+app.delete("/api/chats/:id", requireUser, async (req,res) => {
+  if (!pool) return res.status(503).json({error:"PostgreSQL не настроен."});
+  await pool.query("DELETE FROM galaxy_chats WHERE user_id=$1 AND id=$2",[req.user.sub,req.params.id]);
+  res.json({success:true});
+});
+
 app.get("/api/health", (_req, res) => {
   res.json({
     service: "Galaxy AI server",
@@ -161,34 +240,21 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
-app.get("/api/memory", async (_req, res) => {
-  try {
-    res.json({ memories: await getMemories() });
-  } catch (error) {
-    res.status(500).json({ error: "Не удалось загрузить память." });
-  }
+app.get("/api/memory", requireUser, async (req, res) => {
+  try { res.json({ memories: await getMemories(req.user.sub) }); }
+  catch { res.status(500).json({ error: "Не удалось загрузить память." }); }
 });
-
-app.post("/api/memory", async (req, res) => {
+app.post("/api/memory", requireUser, async (req, res) => {
   const content = String(req.body.content || "").trim();
   const category = String(req.body.category || "general").trim().slice(0, 40);
   if (!content) return res.status(400).json({ error: "Текст заметки пуст." });
-  if (content.length > 2000) return res.status(400).json({ error: "Заметка слишком длинная (максимум 2000 символов)." });
-  try {
-    const memory = await saveMemory(content, category || "general");
-    res.status(201).json({ memory });
-  } catch {
-    res.status(500).json({ error: "Не удалось сохранить память." });
-  }
+  if (content.length > 2000) return res.status(400).json({ error: "Заметка слишком длинная." });
+  try { res.status(201).json({ memory: await saveMemory(req.user.sub, content, category || "general") }); }
+  catch { res.status(500).json({ error: "Не удалось сохранить память." }); }
 });
-
-app.delete("/api/memory/:id", async (req, res) => {
-  try {
-    await deleteMemory(req.params.id);
-    res.json({ success: true });
-  } catch {
-    res.status(500).json({ error: "Не удалось удалить воспоминание." });
-  }
+app.delete("/api/memory/:id", requireUser, async (req, res) => {
+  try { await deleteMemory(req.user.sub, req.params.id); res.json({ success: true }); }
+  catch { res.status(500).json({ error: "Не удалось удалить воспоминание." }); }
 });
 
 app.post("/api/chat", async (req, res) => {
@@ -207,7 +273,7 @@ app.post("/api/chat", async (req, res) => {
     }
   }
   try {
-    const memories = useMemory ? await getMemories() : [];
+    const memories = useMemory && req.user?.sub ? await getMemories(req.user.sub) : [];
     if (mode === "offline") {
       return res.json({ reply: attachments.length
         ? "В офлайн-режиме анализ вложений пока недоступен. Переключись в онлайн-режим, чтобы Galaxy мог обработать файлы."
