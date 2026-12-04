@@ -1,12 +1,54 @@
 const $ = id => document.getElementById(id);
 const API_BASE = (window.GALAXY_API_BASE_URL || '').replace(/\/$/, '');
-const state = { attachments: [], chats: [], currentChatId: null, recognition: null };
-const STORAGE_KEY = 'galaxy.v03';
+const state = { attachments: [], chats: [], currentChatId: null, recognition: null, token: localStorage.getItem('galaxy.authToken') || '', user: null };
 
-function loadState() {
-  try { const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); state.chats = Array.isArray(saved.chats) ? saved.chats : []; state.currentChatId = saved.currentChatId || null; } catch {}
+function loadState() { state.chats = []; state.currentChatId = null; }
+let saveTimer;
+function saveState() {
+  if (!state.token || !state.currentChatId) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    const chat = currentChat(); if (!chat) return;
+    try { await apiFetch(`${API_BASE}/api/chats/${encodeURIComponent(chat.id)}`, {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:chat.title,messages:chat.messages})}); }
+    catch (error) { console.warn('Galaxy: sync error', error); }
+  }, 350);
 }
-function saveState() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ chats: state.chats, currentChatId: state.currentChatId })); } catch (error) { console.warn('Galaxy: не удалось сохранить всю историю локально', error); } }
+function apiFetch(url, options = {}) {
+  const headers = new Headers(options.headers || {});
+  if (state.token) headers.set('Authorization', `Bearer ${state.token}`);
+  return fetch(url, {...options, headers});
+}
+window.handleGoogleCredential = async function(response) {
+  const status = $('account-status'); status.textContent = 'Проверяю аккаунт Google…';
+  try {
+    const result = await fetch(`${API_BASE}/api/auth/google`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:response.credential})});
+    const data = await result.json(); if (!result.ok) throw new Error(data.error || 'Ошибка входа.');
+    state.token=data.token; state.user=data.user; localStorage.setItem('galaxy.authToken',state.token);
+    await loadAccountChats(); updateAccountUI(); $('account-modal').classList.add('hidden');
+  } catch(error) { status.textContent=error.message; }
+};
+async function loadAccountChats() {
+  const response=await apiFetch(`${API_BASE}/api/chats`); if(!response.ok) throw new Error('Не удалось загрузить историю аккаунта.');
+  const data=await response.json(); state.chats=Array.isArray(data.chats)?data.chats:[]; state.currentChatId=state.chats[0]?.id||null;
+  if(!currentChat()) newChat(); renderChat(); renderHistory();
+}
+function updateAccountUI() { $('account-button').textContent=state.user?(state.user.name||state.user.email):'Войти'; $('sign-out').classList.toggle('hidden',!state.user); }
+function setupGoogleButton() {
+  const clientId=window.GALAXY_GOOGLE_CLIENT_ID;
+  if(!clientId||clientId.includes('PASTE_')) { $('account-status').textContent='Добавь Google Client ID в public/config.js.'; return; }
+  const draw=()=>{ if(!window.google?.accounts?.id)return false; google.accounts.id.initialize({client_id:clientId,callback:window.handleGoogleCredential}); google.accounts.id.renderButton($('google-signin'),{theme:'filled_black',size:'large',shape:'pill',text:'continue_with',width:280}); return true; };
+  if(!draw()) setTimeout(draw,1000);
+}
+async function initAccount() {
+  $('account-button').addEventListener('click',()=>{$('account-modal').classList.remove('hidden');setupGoogleButton();});
+  $('account-close').addEventListener('click',()=>$('account-modal').classList.add('hidden'));
+  $('sign-out').addEventListener('click',()=>{state.token='';state.user=null;state.chats=[];state.currentChatId=null;localStorage.removeItem('galaxy.authToken');newChat();updateAccountUI();$('account-modal').classList.add('hidden');});
+  if(state.token) {
+    try { const response=await apiFetch(`${API_BASE}/api/auth/me`); if(!response.ok)throw new Error(); state.user=(await response.json()).user; await loadAccountChats(); }
+    catch { state.token='';state.user=null;state.chats=[];state.currentChatId=null;localStorage.removeItem('galaxy.authToken');newChat(); }
+  }
+  updateAccountUI(); setupGoogleButton();
+}
 function currentChat() { return state.chats.find(c => c.id === state.currentChatId); }
 function makeId() { return `${Date.now()}-${Math.random().toString(16).slice(2)}`; }
 function esc(value) { return String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -119,7 +161,7 @@ $('chat-form').addEventListener('submit', async event => {
   addToChat('user', `${message}${attachmentNames ? `\n\nФайлы: ${attachmentNames}` : ''}`);
   const pending = renderMessage('assistant','Galaxy думает…'); const button = $('send-button'); button.disabled = true;
   try {
-    const response = await fetch(`${API_BASE}/api/chat`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ message: message || 'Проанализируй прикреплённые файлы.', mode:$('mode').value, attachments, useMemory: localStorage.getItem('galaxy.useMemory') !== 'false' }) });
+    const response = await apiFetch(`${API_BASE}/api/chat`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ message: message || 'Проанализируй прикреплённые файлы.', mode:$('mode').value, attachments, useMemory: localStorage.getItem('galaxy.useMemory') !== 'false' }) });
     const data = await response.json();
     pending.querySelector('.bubble-content').innerHTML = markdownToHtml(data.reply || data.error || 'Неизвестная ошибка.');
     const images = (data.images || []).map(item => item.url || (item.b64 ? `data:image/png;base64,${item.b64}` : '')).filter(Boolean);
@@ -133,12 +175,12 @@ $('message-input').addEventListener('keydown', event => { if (event.key === 'Ent
 
 async function loadMemories() {
   const list = $('memory-list'); list.innerHTML = '<div class="empty">Загрузка…</div>';
-  try { const response = await fetch(`${API_BASE}/api/memory`); const data = await response.json(); list.innerHTML = '';
+  try { const response = await apiFetch(`${API_BASE}/api/memory`); const data = await response.json(); list.innerHTML = '';
     if (!data.memories?.length) { list.innerHTML = '<div class="empty">Память пока пуста.</div>'; return; }
-    data.memories.forEach(memory => { const item = document.createElement('div'); item.className='memory-item'; const body=document.createElement('div'); const text=document.createElement('p'); text.textContent=memory.content; const category=document.createElement('small'); category.textContent=memory.category; body.append(text,category); const remove=document.createElement('button'); remove.className='delete'; remove.textContent='Удалить'; remove.addEventListener('click', async()=>{ if(!confirm('Удалить эту запись из памяти?')) return; await fetch(`${API_BASE}/api/memory/${encodeURIComponent(memory.id)}`,{method:'DELETE'}); loadMemories(); }); item.append(body,remove); list.append(item); });
+    data.memories.forEach(memory => { const item = document.createElement('div'); item.className='memory-item'; const body=document.createElement('div'); const text=document.createElement('p'); text.textContent=memory.content; const category=document.createElement('small'); category.textContent=memory.category; body.append(text,category); const remove=document.createElement('button'); remove.className='delete'; remove.textContent='Удалить'; remove.addEventListener('click', async()=>{ if(!confirm('Удалить эту запись из памяти?')) return; await apiFetch(`${API_BASE}/api/memory/${encodeURIComponent(memory.id)}`,{method:'DELETE'}); loadMemories(); }); item.append(body,remove); list.append(item); });
   } catch { list.innerHTML='<div class="empty">Не удалось загрузить память. Проверь подключение.</div>'; }
 }
-$('memory-form').addEventListener('submit', async event => { event.preventDefault(); const content=$('memory-content').value.trim(); if(!content)return; try { const response=await fetch(`${API_BASE}/api/memory`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content,category:$('memory-category').value})}); if(!response.ok)throw new Error(); $('memory-content').value=''; loadMemories(); } catch { alert('Не удалось сохранить запись.'); } });
+$('memory-form').addEventListener('submit', async event => { event.preventDefault(); const content=$('memory-content').value.trim(); if(!content)return; try { const response=await apiFetch(`${API_BASE}/api/memory`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content,category:$('memory-category').value})}); if(!response.ok)throw new Error(); $('memory-content').value=''; loadMemories(); } catch { alert('Не удалось сохранить запись.'); } });
 
 function loadSettings() {
   $('theme-setting').value=localStorage.getItem('galaxy.theme')||'dark'; $('accent-setting').value=localStorage.getItem('galaxy.accent')||'purple'; $('speak-setting').checked=localStorage.getItem('galaxy.speak')==='true'; $('memory-setting').checked=localStorage.getItem('galaxy.useMemory')!=='false'; $('default-mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').value=$('default-mode').value; $('recognition-language').value=localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU'; $('voice-rate').value=localStorage.getItem('galaxy.voiceRate')||'1';
@@ -167,7 +209,7 @@ if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged=()=>{if(!$('set
 $('voice-input').innerHTML = iconSvg('mic'); $('voice-input').title = 'Голосовой ввод'; $('voice-input').setAttribute('aria-label', 'Голосовой ввод'); $('voice-input').addEventListener('click',()=>{ const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition; if(!SpeechRecognition){alert('Голосовой ввод не поддерживается этим браузером.');return;} if(state.recognition){state.recognition.stop();state.recognition=null;$('voice-input').classList.remove('recording');return;} const recognition=new SpeechRecognition();state.recognition=recognition;$('voice-input').classList.add('recording');recognition.lang=localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU';recognition.interimResults=false;recognition.onresult=e=>{$('message-input').value+=($('message-input').value?' ':'')+e.results[0][0].transcript;};recognition.onerror=()=>alert('Не удалось распознать речь.');recognition.onend=()=>{state.recognition=null;$('voice-input').classList.remove('recording');};recognition.start(); });
 
 $('image-tool').addEventListener('click',()=>{$('image-modal').classList.remove('hidden');$('image-prompt').focus();}); $('close-image-modal').addEventListener('click',()=>$('image-modal').classList.add('hidden')); $('image-modal').addEventListener('click',e=>{if(e.target===$('image-modal'))$('image-modal').classList.add('hidden');});
-$('generate-image').addEventListener('click',async()=>{ const prompt=$('image-prompt').value.trim(); if(!prompt){$('image-status').textContent='Сначала опиши изображение.';return;} const button=$('generate-image');button.disabled=true;$('image-status').textContent='Создаю изображение…'; try{const response=await fetch(`${API_BASE}/api/images/generate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Ошибка генерации.');const src=data.url||(data.b64?`data:${data.mimeType||'image/png'};base64,${data.b64}`:'');if(!src)throw new Error('Модель не вернула изображение.');if(!currentChat())newChat();addToChat('user',`Создать изображение: ${prompt}`);const bubble=renderMessage('assistant','Готово. Вот созданное изображение:',[src]);const chat=currentChat();chat.messages.push({role:'assistant',text:'Готово. Вот созданное изображение:',images:[src]});saveState();$('image-modal').classList.add('hidden');$('image-status').textContent='';}catch(error){$('image-status').textContent=error.message;}finally{button.disabled=false;} });
+$('generate-image').addEventListener('click',async()=>{ const prompt=$('image-prompt').value.trim(); if(!prompt){$('image-status').textContent='Сначала опиши изображение.';return;} const button=$('generate-image');button.disabled=true;$('image-status').textContent='Создаю изображение…'; try{const response=await apiFetch(`${API_BASE}/api/images/generate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Ошибка генерации.');const src=data.url||(data.b64?`data:${data.mimeType||'image/png'};base64,${data.b64}`:'');if(!src)throw new Error('Модель не вернула изображение.');if(!currentChat())newChat();addToChat('user',`Создать изображение: ${prompt}`);const bubble=renderMessage('assistant','Готово. Вот созданное изображение:',[src]);const chat=currentChat();chat.messages.push({role:'assistant',text:'Готово. Вот созданное изображение:',images:[src]});saveState();$('image-modal').classList.add('hidden');$('image-status').textContent='';}catch(error){$('image-status').textContent=error.message;}finally{button.disabled=false;} });
 
 // File Studio: ask the configured text model to create a file and download it locally.
 $('file-create-tool').addEventListener('click',()=>{$('file-modal').classList.remove('hidden');$('file-prompt').focus();});
@@ -180,7 +222,7 @@ $('generate-file').addEventListener('click',async()=>{
   if(/[\\/:*?"<>|]/.test(filename)||filename==='.'||filename==='..'){$('file-status').textContent='Укажи допустимое имя файла.';return;}
   const button=$('generate-file');button.disabled=true;$('file-status').textContent='Galaxy создаёт файл…';
   try{
-    const response=await fetch(`${API_BASE}/api/files/generate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt,filename})});
+    const response=await apiFetch(`${API_BASE}/api/files/generate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt,filename})});
     const data=await response.json();if(!response.ok)throw new Error(data.error||'Не удалось создать файл.');
     const blob=new Blob([data.content],{type:data.mimeType||'text/plain;charset=utf-8'});
     const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=data.filename||filename;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);
@@ -193,4 +235,4 @@ $('generate-file').addEventListener('click',async()=>{
 });
 
 async function checkServer(){try{const response=await fetch(`${API_BASE}/api/health`);const data=await response.json();$('connection-label').textContent=data.status==='running'?'Сервер подключён':'Сервер недоступен';$('server-info').textContent=data.status==='running'?'Подключён':'Недоступен';$('server-info').style.color=data.status==='running'?'#a8e0bd':'#e6a0a0';}catch{$('connection-label').textContent='Нет подключения';$('server-info').textContent='Недоступен';$('server-info').style.color='#e6a0a0';}}
-loadState(); if(!currentChat())newChat(); else {renderChat();renderHistory();} applyAppearance(); checkServer();
+loadState(); if(!currentChat())newChat(); else {renderChat();renderHistory();} applyAppearance(); checkServer(); initAccount();

@@ -27,7 +27,7 @@
   <main class="main">
     <header class="topbar">
       <div class="topbar-left"><button class="icon-btn menu-toggle" id="menu-toggle" aria-label="Открыть меню">☰</button><div><span class="eyebrow">PERSONAL INTELLIGENCE</span><h1 id="page-title">Новый чат</h1></div></div>
-      <div class="topbar-actions"><label class="mode-wrap"><span>Режим</span><select id="mode"><option value="online">Онлайн</option><option value="offline">Офлайн</option></select></label><button class="avatar" title="Galaxy">✦</button></div>
+      <div class="topbar-actions"><label class="mode-wrap"><span>Режим</span><select id="mode"><option value="online">Онлайн</option><option value="offline">Офлайн</option></select></label><button class="account-button" id="account-button">Войти</button></div>
     </header>
 
     <section id="chat-page" class="page chat-page">
@@ -61,6 +61,19 @@
     <div id="image-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="image-modal-title"><div class="modal-card"><div class="modal-head"><div><span class="eyebrow">IMAGE STUDIO</span><h2 id="image-modal-title">Создать изображение</h2></div><button class="icon-btn" id="close-image-modal" aria-label="Закрыть">×</button></div><p class="modal-description">Опиши изображение, которое хочешь получить. Для генерации нужна подключённая модель изображений на сервере.</p><textarea id="image-prompt" rows="4" maxlength="2000" placeholder="Например: космический город в фиолетовых оттенках, цифровая иллюстрация…"></textarea><div class="modal-actions"><span id="image-status"></span><button class="primary-btn" id="generate-image" type="button">Создать</button></div></div></div>
   </main>
 </div>
+
+<div id="account-modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card account-card">
+    <button class="icon-btn account-close" id="account-close" aria-label="Закрыть">×</button>
+    <div class="welcome-orb">✦</div><h2>Вход в Galaxy</h2>
+    <p>Войди через Google, чтобы сохранять чаты и синхронизировать их между устройствами.</p>
+    <div id="google-signin"></div>
+    <p class="setting-note">Без входа Galaxy работает в гостевом режиме. Гостевые чаты не сохраняются и исчезают после закрытия приложения.</p>
+    <button class="secondary-btn hidden" id="sign-out">Выйти из аккаунта</button>
+    <div id="account-status" role="status"></div>
+  </div>
+</div>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
 <script src="config.js"></script><script src="app.js"></script>
 </body>
 </html>
