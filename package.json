@@ -1,9 +1,8 @@
-
 {
   "name": "galaxy-personal-ai",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Galaxy personal AI assistant starter",
+  "description": "Galaxy personal AI assistant",
   "main": "electron/main.cjs",
   "scripts": {
     "start": "node server.js",
@@ -12,12 +11,12 @@
     "cap:add:android": "cap add android",
     "cap:sync": "cap sync android"
   },
-  "engines": {
-    "node": ">=20"
-  },
+  "engines": { "node": ">=20" },
   "dependencies": {
     "express": "^4.21.2",
     "pg": "^8.13.1",
+    "pdf-parse": "^1.1.1",
+    "mammoth": "^1.9.1",
     "@capacitor/core": "^6.2.1"
   },
   "devDependencies": {
@@ -29,23 +28,10 @@
   "build": {
     "appId": "com.galaxy.assistant",
     "productName": "Galaxy",
-    "directories": {
-      "output": "dist"
-    },
-    "files": [
-      "public/**/*",
-      "electron/**/*",
-      "package.json"
-    ],
+    "directories": { "output": "dist" },
+    "files": ["public/**/*", "electron/**/*", "package.json"],
     "win": {
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
       "artifactName": "Galaxy-${version}-Windows-${arch}.${ext}"
     },
     "nsis": {
