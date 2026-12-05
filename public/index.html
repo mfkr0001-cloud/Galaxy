@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#100b1a">
   <title>Galaxy — Personal AI</title>
-  <link rel="stylesheet" href="style.css?v=0.6.1">
+  <link rel="stylesheet" href="style.css?v=0.6.2">
 </head>
 <body>
 <div class="app-shell">
@@ -18,7 +18,7 @@
     <button class="nav active" data-page="chat"><span class="nav-icon">◉</span> Чат</button>
     <button class="nav" data-page="memory"><span class="nav-icon">▤</span> Память</button>
     <button class="nav" data-page="settings"><span class="nav-icon">⚙</span> Настройки</button>
-    <div class="history-heading">НЕДАВНИЕ ЧАТЫ</div>
+    <div class="history-heading-row"><div class="history-heading">НЕДАВНИЕ ЧАТЫ</div><button type="button" id="delete-all-chats" class="history-clear" title="Удалить все чаты" aria-label="Удалить все чаты">⌫</button></div>
     <div id="chat-history" class="chat-history"><div class="history-empty">Здесь появятся разговоры</div></div>
     <div class="sidebar-bottom"><div class="status"><i></i><span id="connection-label">Проверка сервера…</span></div><small>Galaxy 0.4</small></div>
   </aside>

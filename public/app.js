@@ -2,25 +2,14 @@ const $ = id => document.getElementById(id);
 const API_BASE = (window.GALAXY_API_BASE_URL || '').replace(/\/$/, '');
 const state = { attachments: [], chats: [], currentChatId: null, recognition: null, voiceReplyPending: false, voiceModeActive: false, voiceModeRecognizer: null, voiceModeSpeaking: false, token: localStorage.getItem('galaxy.authToken') || '', user: null };
 
-const LOCAL_CHATS_KEY = 'galaxy.localChats.v1';
-function loadState() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(LOCAL_CHATS_KEY) || '{}');
-    state.chats = Array.isArray(saved.chats) ? saved.chats : [];
-    state.currentChatId = saved.currentChatId || state.chats[0]?.id || null;
-    if (!state.chats.some(chat => chat.id === state.currentChatId)) state.currentChatId = state.chats[0]?.id || null;
-  } catch { state.chats = []; state.currentChatId = null; }
-}
+function loadState() { state.chats = []; state.currentChatId = null; }
 let saveTimer;
 function saveState() {
-  try { localStorage.setItem(LOCAL_CHATS_KEY, JSON.stringify({ chats: state.chats.slice(-100), currentChatId: state.currentChatId })); }
-  catch (error) { console.warn('Galaxy: local chat save failed', error); }
   if (!state.token || !state.currentChatId) return;
-  const chat = currentChat(); if (!chat) return;
-  const snapshot = { id: chat.id, title: chat.title, messages: chat.messages.slice(-300) };
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
-    try { await apiFetch(`${API_BASE}/api/chats/${encodeURIComponent(snapshot.id)}`, {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:snapshot.title,messages:snapshot.messages})}); }
+    const chat = currentChat(); if (!chat) return;
+    try { await apiFetch(`${API_BASE}/api/chats/${encodeURIComponent(chat.id)}`, {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:chat.title,messages:chat.messages})}); }
     catch (error) { console.warn('Galaxy: sync error', error); }
   }, 350);
 }
@@ -138,7 +127,7 @@ window.handleGoogleCredential = async function(response) {
 async function loadAccountChats() {
   const response=await apiFetch(`${API_BASE}/api/chats`); if(!response.ok) throw new Error('Не удалось загрузить историю аккаунта.');
   const data=await response.json(); state.chats=Array.isArray(data.chats)?data.chats:[]; state.currentChatId=state.chats[0]?.id||null;
-  if(currentChat()) { renderChat(); renderHistory(); }
+  if(!currentChat()) newChat(); renderChat(); renderHistory();
 }
 function updateAccountUI() { $('account-button').textContent=state.user?(state.user.name||state.user.email):'Войти'; $('sign-out').classList.toggle('hidden',!state.user); }
 let googleButtonInitialized = false;
@@ -220,47 +209,13 @@ async function initAccount() {
   $('account-close').addEventListener('click',()=>$('account-modal').classList.add('hidden'));
   $('sign-out').addEventListener('click',()=>{state.token='';state.user=null;state.chats=[];state.currentChatId=null;localStorage.removeItem('galaxy.authToken');newChat();updateAccountUI();$('account-modal').classList.add('hidden');});
   if(state.token) {
-    try {
-      const response=await apiFetch(`${API_BASE}/api/auth/me`);
-      if(!response.ok) throw new Error('Сессия завершена');
-      state.user=(await response.json()).user;
-      await loadAccountChats();
-    } catch (error) {
-      console.warn('Galaxy: account restore failed; keeping local chats', error);
-      state.token=''; state.user=null; localStorage.removeItem('galaxy.authToken');
-      if (!currentChat()) newChat(); else { renderChat(); renderHistory(); }
-    }
+    try { const response=await apiFetch(`${API_BASE}/api/auth/me`); if(!response.ok)throw new Error(); state.user=(await response.json()).user; await loadAccountChats(); }
+    catch { state.token='';state.user=null;state.chats=[];state.currentChatId=null;localStorage.removeItem('galaxy.authToken');newChat(); }
   }
-  if (!currentChat()) newChat(); else { renderChat(); renderHistory(); }
   updateAccountUI(); setupGoogleButton();
 }
 function currentChat() { return state.chats.find(c => c.id === state.currentChatId); }
 function makeId() { return `${Date.now()}-${Math.random().toString(16).slice(2)}`; }
-async function generateChatTitle(chatId, userText, assistantText) {
-  const chat = state.chats.find(item => item.id === chatId);
-  if (!chat || chat.title !== 'Новый чат') return;
-  try {
-    const response = await apiFetch(`${API_BASE}/api/chats/title`, {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ userMessage: userText.slice(0, 1600), assistantReply: assistantText.slice(0, 1600) })
-    });
-    if (!response.ok) throw new Error('Title generation unavailable');
-    const data = await response.json();
-    const title = String(data.title || '').trim().replace(/[\r\n]+/g, ' ').slice(0, 48);
-    const target = state.chats.find(item => item.id === chatId);
-    if (title && target && target.title === 'Новый чат') {
-      target.title = title;
-      try { localStorage.setItem(LOCAL_CHATS_KEY, JSON.stringify({ chats: state.chats.slice(-100), currentChatId: state.currentChatId })); } catch {}
-      if (state.token) {
-        apiFetch(`${API_BASE}/api/chats/${encodeURIComponent(target.id)}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ title:target.title, messages:target.messages }) })
-          .catch(error => console.warn('Galaxy: title sync failed', error));
-      }
-      renderHistory();
-      if (state.currentChatId === chatId) $('page-title').textContent = title;
-    }
-  } catch (error) { console.warn('Galaxy: chat title generation failed', error); }
-}
-
 function esc(value) { return String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function markdownToHtml(value) {
   let source = esc(value || '');
@@ -302,7 +257,7 @@ function renderMessage(role, text, images = []) {
 }
 function addToChat(role, text, images = []) {
   const chat = currentChat(); if (!chat) return;
-  chat.messages.push({ role, text, images });
+  chat.messages.push({ role, text, images }); if (chat.title === 'Новый чат' && role === 'user') chat.title = text.slice(0, 42) || 'Новый чат';
   saveState(); renderHistory(); return renderMessage(role, text, images);
 }
 function renderChat() {
@@ -314,13 +269,108 @@ function renderChat() {
 }
 function renderHistory() {
   const list = $('chat-history'); list.innerHTML = '';
+  const clearButton = $('delete-all-chats');
+  if (clearButton) clearButton.disabled = state.chats.length === 0;
   if (!state.chats.length) { list.innerHTML = '<div class="history-empty">Здесь появятся разговоры</div>'; return; }
   [...state.chats].reverse().forEach(chat => {
-    const button = document.createElement('button'); button.className = `history-item ${chat.id === state.currentChatId ? 'active' : ''}`;
-    const icon = document.createElement('b'); icon.textContent = '◌'; const title = document.createElement('span'); title.textContent = chat.title;
-    button.append(icon, title); button.addEventListener('click', () => { state.currentChatId = chat.id; saveState(); renderChat(); renderHistory(); showPage('chat'); closeSidebar(); }); list.append(button);
+    const row = document.createElement('div'); row.className = 'history-row';
+    const selectButton = document.createElement('button');
+    selectButton.type = 'button';
+    selectButton.className = `history-item ${chat.id === state.currentChatId ? 'active' : ''}`;
+    selectButton.title = chat.title || 'Новый чат';
+    const icon = document.createElement('b'); icon.textContent = '◌';
+    const title = document.createElement('span'); title.textContent = chat.title || 'Новый чат';
+    selectButton.append(icon, title);
+    selectButton.addEventListener('click', () => {
+      state.currentChatId = chat.id; saveState(); renderChat(); renderHistory(); showPage('chat'); closeSidebar();
+    });
+
+    const moreButton = document.createElement('button');
+    moreButton.type = 'button'; moreButton.className = 'history-more';
+    moreButton.textContent = '⋯'; moreButton.title = 'Действия с чатом';
+    moreButton.setAttribute('aria-label', `Действия: ${chat.title || 'Новый чат'}`);
+    const menu = document.createElement('div'); menu.className = 'history-menu hidden';
+    const renameButton = document.createElement('button'); renameButton.type = 'button'; renameButton.textContent = 'Переименовать';
+    const deleteButton = document.createElement('button'); deleteButton.type = 'button'; deleteButton.textContent = 'Удалить'; deleteButton.className = 'danger';
+    moreButton.addEventListener('click', event => {
+      event.stopPropagation();
+      document.querySelectorAll('.history-menu').forEach(other => { if (other !== menu) other.classList.add('hidden'); });
+      menu.classList.toggle('hidden');
+    });
+    renameButton.addEventListener('click', event => { event.stopPropagation(); menu.classList.add('hidden'); renameChat(chat.id); });
+    deleteButton.addEventListener('click', event => { event.stopPropagation(); menu.classList.add('hidden'); deleteChat(chat.id); });
+    menu.append(renameButton, deleteButton);
+    row.append(selectButton, moreButton, menu); list.append(row);
   });
 }
+
+async function renameChat(chatId) {
+  const chat = state.chats.find(item => item.id === chatId);
+  if (!chat) return;
+  const nextTitle = window.prompt('Новое название чата:', chat.title || 'Новый чат');
+  if (nextTitle === null) return;
+  const title = nextTitle.trim().replace(/[\r\n]+/g, ' ').slice(0, 60);
+  if (!title) { window.alert('Название не может быть пустым.'); return; }
+  chat.title = title;
+  renderHistory();
+  if (state.currentChatId === chatId) renderChat();
+  if (state.token) {
+    try {
+      const response = await apiFetch(`${API_BASE}/api/chats/${encodeURIComponent(chat.id)}`, {
+        method: 'PUT', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({title: chat.title, messages: chat.messages})
+      });
+      if (!response.ok) throw new Error('Не удалось сохранить название на сервере.');
+    } catch (error) {
+      console.warn('Galaxy: rename chat failed', error);
+      window.alert('Название изменено здесь, но не удалось синхронизировать его с сервером.');
+    }
+  }
+}
+
+async function deleteChat(chatId) {
+  const chat = state.chats.find(item => item.id === chatId);
+  if (!chat) return;
+  if (!window.confirm(`Удалить чат «${chat.title || 'Новый чат'}»? Это действие нельзя отменить.`)) return;
+  clearTimeout(saveTimer);
+  if (state.token) {
+    try {
+      const response = await apiFetch(`${API_BASE}/api/chats/${encodeURIComponent(chatId)}`, {method: 'DELETE'});
+      if (!response.ok) throw new Error('Не удалось удалить чат на сервере.');
+    } catch (error) {
+      console.warn('Galaxy: delete chat failed', error);
+      window.alert('Не удалось удалить чат с сервера. Попробуй ещё раз.');
+      return;
+    }
+  }
+  state.chats = state.chats.filter(item => item.id !== chatId);
+  if (state.currentChatId === chatId) {
+    state.currentChatId = state.chats[0]?.id || null;
+    if (!state.currentChatId) { newChat(); return; }
+    renderChat();
+  }
+  renderHistory();
+}
+
+async function deleteAllChats() {
+  if (!state.chats.length) return;
+  if (!window.confirm(`Удалить все чаты (${state.chats.length})? Это действие нельзя отменить.`)) return;
+  clearTimeout(saveTimer);
+  if (state.token) {
+    try {
+      const results = await Promise.all(state.chats.map(chat => apiFetch(`${API_BASE}/api/chats/${encodeURIComponent(chat.id)}`, {method: 'DELETE'})));
+      if (results.some(response => !response.ok)) throw new Error('Не все чаты удалось удалить.');
+    } catch (error) {
+      console.warn('Galaxy: delete all chats failed', error);
+      window.alert('Не удалось удалить все чаты с сервера. Попробуй ещё раз.');
+      return;
+    }
+  }
+  state.chats = []; state.currentChatId = null;
+  newChat();
+}
+
+document.addEventListener('click', () => document.querySelectorAll('.history-menu').forEach(menu => menu.classList.add('hidden')));
 function newChat() { const chat = { id: makeId(), title: 'Новый чат', messages: [], createdAt: Date.now() }; state.chats.push(chat); state.currentChatId = chat.id; saveState(); renderChat(); renderHistory(); showPage('chat'); $('message-input').focus(); }
 function showPage(page) {
   ['chat','memory','settings'].forEach(name => { $(`${name}-page`).classList.toggle('hidden', name !== page); document.querySelector(`.nav[data-page="${name}"]`)?.classList.toggle('active', name === page); });
@@ -331,6 +381,7 @@ function closeSidebar() { $('sidebar').classList.remove('open'); $('sidebar-scri
 function openSidebar() { $('sidebar').classList.add('open'); $('sidebar-scrim').classList.add('show'); }
 
 $('new-chat').addEventListener('click', newChat);
+$('delete-all-chats').addEventListener('click', deleteAllChats);
 document.querySelectorAll('.nav').forEach(button => button.addEventListener('click', () => { showPage(button.dataset.page); closeSidebar(); }));
 $('menu-toggle').addEventListener('click', openSidebar); $('sidebar-close').addEventListener('click', closeSidebar); $('sidebar-scrim').addEventListener('click', closeSidebar);
 $('messages').addEventListener('click', event => { const account = event.target.closest('[data-open-account]'); if (account) { $('account-modal').classList.remove('hidden'); setupGoogleButton(); return; } const button = event.target.closest('[data-prompt]'); if (button) { $('message-input').value = button.dataset.prompt; $('message-input').focus(); } });
@@ -368,7 +419,6 @@ $('chat-form').addEventListener('submit', async event => {
   const speakThisReply = state.voiceReplyPending || localStorage.getItem('galaxy.speak') === 'true';
   state.voiceReplyPending = false;
   if (!currentChat()) newChat();
-  const activeChatId = currentChat().id;
   const attachments = state.attachments.splice(0); updateAttachmentPreview(); input.value = '';
   const attachmentNames = attachments.map(a => a.name).join(', ');
   addToChat('user', `${message}${attachmentNames ? `\n\nФайлы: ${attachmentNames}` : ''}`);
@@ -379,9 +429,7 @@ $('chat-form').addEventListener('submit', async event => {
     pending.querySelector('.bubble-content').innerHTML = markdownToHtml(data.reply || data.error || 'Неизвестная ошибка.');
     const images = (data.images || []).map(item => item.url || (item.b64 ? `data:image/png;base64,${item.b64}` : '')).filter(Boolean);
     images.forEach(src => { const img = document.createElement('img'); img.className='bubble-image'; img.src=src; img.alt='Изображение из ответа'; pending.append(img); });
-    const chat = state.chats.find(item => item.id === activeChatId);
-    if (chat) { chat.messages.push({ role:'assistant', text:data.reply || data.error || '', images }); saveState(); }
-    if (chat && chat.title === 'Новый чат' && data.reply) generateChatTitle(activeChatId, message || attachmentNames || 'Новый разговор', data.reply);
+    const chat = currentChat(); if (chat) { chat.messages.push({ role:'assistant', text:data.reply || data.error || '', images }); saveState(); }
     const pendingSpeak = pending.querySelector('.bubble-actions .icon-action[aria-label="Озвучить ответ"]');
     if (pendingSpeak) pendingSpeak.disabled = false;
     if (speakThisReply && data.reply) {
@@ -731,4 +779,4 @@ $('generate-file').addEventListener('click',async()=>{
 });
 
 async function checkServer(){try{const response=await fetch(`${API_BASE}/api/health`);const data=await response.json();$('connection-label').textContent=data.status==='running'?'Сервер подключён':'Сервер недоступен';$('server-info').textContent=data.status==='running'?'Подключён':'Недоступен';$('server-info').style.color=data.status==='running'?'#a8e0bd':'#e6a0a0';}catch{$('connection-label').textContent='Нет подключения';$('server-info').textContent='Недоступен';$('server-info').style.color='#e6a0a0';}}
-loadState(); if(currentChat()) {renderChat();renderHistory();} applyAppearance(); checkServer(); initAccount();
+loadState(); if(!currentChat())newChat(); else {renderChat();renderHistory();} applyAppearance(); checkServer(); initAccount();
