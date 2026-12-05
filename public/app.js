@@ -18,11 +18,70 @@ function apiFetch(url, options = {}) {
   if (state.token) headers.set('Authorization', `Bearer ${state.token}`);
   return fetch(url, {...options, headers});
 }
+const isAndroidApp = () => Boolean(window.Capacitor?.isNativePlatform?.() && window.Capacitor?.getPlatform?.() === 'android');
+const nativePlugins = () => window.Capacitor?.Plugins || {};
+
+async function startAndroidGoogleLogin() {
+  const status = $('account-status');
+  try {
+    const stateValue = (window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`);
+    localStorage.setItem('galaxy.mobileAuthState', stateValue);
+    const loginUrl = new URL('/', 'https://galaxy-ai-q09e.onrender.com');
+    loginUrl.searchParams.set('galaxy_mobile', '1');
+    loginUrl.searchParams.set('state', stateValue);
+    const Browser = nativePlugins().Browser;
+    if (!Browser?.open) throw new Error('Не найден Android Browser plugin. Пересобери APK после обновления зависимостей.');
+    await Browser.open({ url: loginUrl.toString() });
+    status.textContent = 'Открылся браузер. Заверши вход Google и вернись в Galaxy.';
+  } catch (error) { status.textContent = error.message; }
+}
+
+async function finishAndroidGoogleLogin(urlString) {
+  try {
+    const url = new URL(urlString);
+    if (url.protocol !== 'galaxy:' || url.hostname !== 'auth') return;
+    const code = url.searchParams.get('code') || '';
+    const returnedState = url.searchParams.get('state') || '';
+    const expectedState = localStorage.getItem('galaxy.mobileAuthState') || '';
+    if (!code || !expectedState || returnedState !== expectedState) throw new Error('Не удалось проверить возврат после входа. Повтори попытку.');
+    const response = await fetch(`${API_BASE}/api/auth/mobile-code/exchange`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, state: returnedState })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Не удалось завершить вход.');
+    localStorage.removeItem('galaxy.mobileAuthState');
+    state.token = data.token; state.user = data.user;
+    localStorage.setItem('galaxy.authToken', state.token);
+    await loadAccountChats(); updateAccountUI(); $('account-modal').classList.add('hidden');
+    try { await nativePlugins().Browser?.close?.(); } catch {}
+  } catch (error) { $('account-status').textContent = error.message; }
+}
+
+function initAndroidDeepLinks() {
+  const App = nativePlugins().App;
+  if (!isAndroidApp() || !App) return;
+  App.addListener('appUrlOpen', event => finishAndroidGoogleLogin(event.url));
+  App.getLaunchUrl?.().then(result => { if (result?.url) finishAndroidGoogleLogin(result.url); }).catch(() => {});
+}
+
 window.handleGoogleCredential = async function(response) {
   const status = $('account-status'); status.textContent = 'Проверяю аккаунт Google…';
   try {
     const result = await fetch(`${API_BASE}/api/auth/google`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:response.credential})});
     const data = await result.json(); if (!result.ok) throw new Error(data.error || 'Ошибка входа.');
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('galaxy_mobile') === '1') {
+      const mobileState = params.get('state') || '';
+      const handoff = await fetch(`${API_BASE}/api/auth/mobile-code`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${data.token}` },
+        body: JSON.stringify({ state: mobileState })
+      });
+      const handoffData = await handoff.json();
+      if (!handoff.ok) throw new Error(handoffData.error || 'Не удалось вернуть вход в приложение.');
+      window.location.href = `galaxy://auth?code=${encodeURIComponent(handoffData.code)}&state=${encodeURIComponent(mobileState)}`;
+      return;
+    }
     state.token=data.token; state.user=data.user; localStorage.setItem('galaxy.authToken',state.token);
     await loadAccountChats(); updateAccountUI(); $('account-modal').classList.add('hidden');
   } catch(error) { status.textContent=error.message; }
@@ -65,6 +124,13 @@ function setupGoogleButton(attempt = 0) {
   const target = $('google-signin');
   if (!target || googleButtonInitialized) return;
 
+  if (isAndroidApp()) {
+    target.innerHTML = '<button type="button" class="primary-btn" id="android-google-signin">Продолжить с Google</button>';
+    $('android-google-signin').addEventListener('click', startAndroidGoogleLogin);
+    googleButtonInitialized = true;
+    return;
+  }
+
   getGoogleClientId().then(clientId => {
     if (googleButtonInitialized) return;
     if (!clientId) {
@@ -100,6 +166,7 @@ function setupGoogleButton(attempt = 0) {
   });
 }
 async function initAccount() {
+  initAndroidDeepLinks();
   $('account-button').addEventListener('click',()=>{$('account-modal').classList.remove('hidden');setupGoogleButton();});
   $('account-close').addEventListener('click',()=>$('account-modal').classList.add('hidden'));
   $('sign-out').addEventListener('click',()=>{state.token='';state.user=null;state.chats=[];state.currentChatId=null;localStorage.removeItem('galaxy.authToken');newChat();updateAccountUI();$('account-modal').classList.add('hidden');});
