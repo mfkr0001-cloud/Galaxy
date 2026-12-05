@@ -40,7 +40,9 @@ Client ID не является секретом. Никогда не встав
 - Вход и синхронизация требуют интернета.
 
 
-## Android APK login (system browser)
-The Android APK must use the system browser for Google login; Google Identity Services popup inside an embedded WebView can fail with `origin_mismatch`. The APK build now registers the `galaxy://auth` deep link and uses a short-lived, one-time server handoff code to return the session to the app. The hosted web login continues to use the normal Google button.
+## Если после входа браузер не возвращает в APK
 
-After applying the patch, push the files to `main`, wait for the Render deploy (because `server.js` adds the one-time handoff endpoints), then wait for the Android workflow and install the newly built APK. Do not install an older APK.
+1. Установи APK, собранную после добавления `galaxy://auth`.
+2. После входа Google на странице подтверждения нажми **«Вернуться в Galaxy»**, если приложение не открылось автоматически.
+3. Проверь, что в `android/app/src/main/AndroidManifest.xml` внутри `MainActivity` есть intent-filter с `android:scheme="galaxy"` и `android:host="auth"`.
+4. В приложении должен быть установлен `@capacitor/app`; обработчик `appUrlOpen` принимает ссылку и завершает вход.
