@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
 const API_BASE = (window.GALAXY_API_BASE_URL || '').replace(/\/$/, '');
-const state = { attachments: [], chats: [], currentChatId: null, recognition: null, token: localStorage.getItem('galaxy.authToken') || '', user: null };
+const state = { attachments: [], chats: [], currentChatId: null, recognition: null, voiceReplyPending: false, token: localStorage.getItem('galaxy.authToken') || '', user: null };
 
 function loadState() { state.chats = []; state.currentChatId = null; }
 let saveTimer;
@@ -320,6 +320,8 @@ $('file-input').addEventListener('change', async event => {
 $('chat-form').addEventListener('submit', async event => {
   event.preventDefault(); const input = $('message-input'); const message = input.value.trim();
   if (!message && !state.attachments.length) return;
+  const speakThisReply = state.voiceReplyPending || localStorage.getItem('galaxy.speak') === 'true';
+  state.voiceReplyPending = false;
   if (!currentChat()) newChat();
   const attachments = state.attachments.splice(0); updateAttachmentPreview(); input.value = '';
   const attachmentNames = attachments.map(a => a.name).join(', ');
@@ -332,7 +334,7 @@ $('chat-form').addEventListener('submit', async event => {
     const images = (data.images || []).map(item => item.url || (item.b64 ? `data:image/png;base64,${item.b64}` : '')).filter(Boolean);
     images.forEach(src => { const img = document.createElement('img'); img.className='bubble-image'; img.src=src; img.alt='Изображение из ответа'; pending.append(img); });
     const chat = currentChat(); if (chat) { chat.messages.push({ role:'assistant', text:data.reply || data.error || '', images }); saveState(); }
-    if (localStorage.getItem('galaxy.speak') === 'true' && data.reply) speakText(data.reply);
+    if (speakThisReply && data.reply) await speakText(data.reply);
   } catch { pending.querySelector('.bubble-content').textContent = 'Не удалось связаться с сервером Galaxy.'; }
   finally { button.disabled = false; $('messages').scrollTop = $('messages').scrollHeight; }
 });
@@ -349,29 +351,207 @@ $('memory-form').addEventListener('submit', async event => { event.preventDefaul
 
 function loadSettings() {
   $('theme-setting').value=localStorage.getItem('galaxy.theme')||'dark'; $('accent-setting').value=localStorage.getItem('galaxy.accent')||'purple'; $('speak-setting').checked=localStorage.getItem('galaxy.speak')==='true'; $('memory-setting').checked=localStorage.getItem('galaxy.useMemory')!=='false'; $('default-mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').value=$('default-mode').value; $('recognition-language').value=localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU'; $('voice-rate').value=localStorage.getItem('galaxy.voiceRate')||'1';
-  if ('speechSynthesis' in window) { const voices=speechSynthesis.getVoices(); const select=$('voice-setting'); const saved=localStorage.getItem('galaxy.voice')||''; select.innerHTML='<option value="">Системный голос</option>'; voices.forEach(v=>{const option=document.createElement('option');option.value=v.name;option.textContent=`${v.name} (${v.lang})`;select.append(option);}); select.value=saved; }
+  if ('speechSynthesis' in window) {
+    const voices=window.speechSynthesis.getVoices(); const select=$('voice-setting'); const saved=localStorage.getItem('galaxy.voice')||'';
+    select.innerHTML='<option value="">Системный голос</option>';
+    voices.forEach(v=>{const option=document.createElement('option');option.value=v.name;option.textContent=`${v.name} (${v.lang})`;select.append(option);});
+    if (!isAndroidApp()) select.value=saved;
+  }
+  loadNativeVoiceOptions();
 }
+
+async function loadNativeVoiceOptions() {
+  if (!isAndroidApp()) return;
+  const tts = nativePlugins().TextToSpeech;
+  if (!tts?.getSupportedVoices) return;
+  try {
+    const result = await tts.getSupportedVoices();
+    const voices = Array.isArray(result?.voices) ? result.voices : [];
+    const select = $('voice-setting');
+    const saved = localStorage.getItem('galaxy.nativeVoice') || '';
+    select.innerHTML = '<option value="">Системный голос</option>';
+    voices.forEach((voice, index) => {
+      const option = document.createElement('option');
+      option.value = String(index);
+      option.textContent = `${voice.name || `Голос ${index + 1}`} (${voice.lang || 'система'})`;
+      select.append(option);
+    });
+    select.value = saved;
+  } catch (error) {
+    console.warn('Galaxy: native voice list unavailable:', error);
+  }
+}
+
 function applyAppearance(){ document.body.classList.toggle('light',localStorage.getItem('galaxy.theme')==='light'); document.body.classList.remove('accent-blue','accent-pink','accent-green'); const accent=localStorage.getItem('galaxy.accent'); if(accent&&accent!=='purple')document.body.classList.add(`accent-${accent}`); }
-$('theme-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.theme',e.target.value);applyAppearance();}); $('accent-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.accent',e.target.value);applyAppearance();}); $('speak-setting').addEventListener('change',e=>localStorage.setItem('galaxy.speak',String(e.target.checked))); $('memory-setting').addEventListener('change',e=>localStorage.setItem('galaxy.useMemory',String(e.target.checked))); $('default-mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('mode').value=e.target.value;}); $('mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('default-mode').value=e.target.value;}); $('voice-setting').addEventListener('change',e=>localStorage.setItem('galaxy.voice',e.target.value)); $('recognition-language').addEventListener('change',e=>localStorage.setItem('galaxy.recognitionLanguage',e.target.value)); $('voice-rate').addEventListener('input',e=>localStorage.setItem('galaxy.voiceRate',e.target.value));
+$('theme-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.theme',e.target.value);applyAppearance();}); $('accent-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.accent',e.target.value);applyAppearance();}); $('speak-setting').addEventListener('change',e=>localStorage.setItem('galaxy.speak',String(e.target.checked))); $('memory-setting').addEventListener('change',e=>localStorage.setItem('galaxy.useMemory',String(e.target.checked))); $('default-mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('mode').value=e.target.value;}); $('mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('default-mode').value=e.target.value;}); $('voice-setting').addEventListener('change',e=>{if(isAndroidApp())localStorage.setItem('galaxy.nativeVoice',e.target.value);else localStorage.setItem('galaxy.voice',e.target.value);}); $('recognition-language').addEventListener('change',e=>localStorage.setItem('galaxy.recognitionLanguage',e.target.value)); $('voice-rate').addEventListener('input',e=>localStorage.setItem('galaxy.voiceRate',e.target.value));
+
 function speechPlainText(text) {
-  return String(text || '').replace(/```[\s\S]*?```/g, ' Блок кода. ').replace(/`([^`]+)`/g, '$1').replace(/!\[[^\]]*\]\([^)]*\)/g, ' Изображение. ').replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1').replace(/https?:\/\/\S+/g, ' ссылка ').replace(/[#>*_~]/g, '').replace(/\s+/g, ' ').trim();
+  return String(text || '').replace(/```[\s\S]*?```/g, ' Блок кода. ').replace(/`([^`]+)`/g, '$1').replace(/!\[[^\]]*\]\([^)]+\)/g, ' Изображение. ').replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1').replace(/https?:\/\/\S+/g, ' ссылка ').replace(/[#>*_~]/g, '').replace(/\s+/g, ' ').trim();
 }
-function speakText(text){
-  if(!('speechSynthesis' in window)){alert('Озвучивание не поддерживается в этом приложении.');return;}
-  speechSynthesis.cancel();
+
+async function stopSpeech() {
+  const tts = nativePlugins().TextToSpeech;
+  if (isAndroidApp() && tts?.stop) {
+    try { await tts.stop(); } catch (error) { console.warn('Galaxy: native TTS stop failed:', error); }
+  }
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+}
+
+async function speakText(text) {
   const clean = speechPlainText(text);
   if (!clean) return;
-  const utterance=new SpeechSynthesisUtterance(clean);
-  const selected=localStorage.getItem('galaxy.voice');
-  const voice=speechSynthesis.getVoices().find(v=>v.name===selected);
-  if(voice)utterance.voice=voice;
-  utterance.lang=voice?.lang||localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU';
-  utterance.rate=Number(localStorage.getItem('galaxy.voiceRate')||1);
-  speechSynthesis.speak(utterance);
+  const lang = localStorage.getItem('galaxy.recognitionLanguage') || 'ru-RU';
+  const rate = Math.max(0.7, Math.min(1.3, Number(localStorage.getItem('galaxy.voiceRate') || 1)));
+
+  // Android WebView does not consistently expose Web Speech TTS. Use the native Capacitor plugin first.
+  const nativeTts = isAndroidApp() ? nativePlugins().TextToSpeech : null;
+  if (nativeTts?.speak) {
+    try {
+      await nativeTts.stop?.();
+      const options = { text: clean, lang, rate, pitch: 1, volume: 1 };
+      const selectedVoice = localStorage.getItem('galaxy.nativeVoice') || '';
+      if (selectedVoice !== '' && Number.isInteger(Number(selectedVoice))) options.voice = Number(selectedVoice);
+      await nativeTts.speak(options);
+      return;
+    } catch (error) {
+      console.warn('Galaxy: native TTS failed, trying browser speech:', error);
+    }
+  }
+
+  if ('speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined') {
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(clean);
+    const selected = localStorage.getItem('galaxy.voice');
+    const voice = window.speechSynthesis.getVoices().find(item => item.name === selected);
+    if (voice) utterance.voice = voice;
+    utterance.lang = voice?.lang || lang;
+    utterance.rate = rate;
+    window.speechSynthesis.speak(utterance);
+    return;
+  }
+
+  alert('Не удалось запустить озвучку. Проверь, что в Android установлена служба преобразования текста в речь, и пересобери APK с голосовыми плагинами.');
 }
-$('test-voice').addEventListener('click',()=>speakText('Привет! Я Galaxy. Проверка голосовых настроек.')); $('open-memory').addEventListener('click',()=>showPage('memory'));
-if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged=()=>{if(!$('settings-page').classList.contains('hidden'))loadSettings();};
-$('voice-input').innerHTML = iconSvg('mic'); $('voice-input').title = 'Голосовой ввод'; $('voice-input').setAttribute('aria-label', 'Голосовой ввод'); $('voice-input').addEventListener('click',()=>{ const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition; if(!SpeechRecognition){alert('Голосовой ввод не поддерживается этим браузером.');return;} if(state.recognition){state.recognition.stop();state.recognition=null;$('voice-input').classList.remove('recording');return;} const recognition=new SpeechRecognition();state.recognition=recognition;$('voice-input').classList.add('recording');recognition.lang=localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU';recognition.interimResults=false;recognition.onresult=e=>{$('message-input').value+=($('message-input').value?' ':'')+e.results[0][0].transcript;};recognition.onerror=()=>alert('Не удалось распознать речь.');recognition.onend=()=>{state.recognition=null;$('voice-input').classList.remove('recording');};recognition.start(); });
+
+function setMicRecording(active) {
+  const button = $('voice-input');
+  button.classList.toggle('recording', active);
+  button.title = active ? 'Остановить запись' : 'Голосовой чат';
+  button.setAttribute('aria-label', button.title);
+}
+
+function appendVoiceTranscript(transcript) {
+  const clean = String(transcript || '').trim();
+  if (!clean) return false;
+  const input = $('message-input');
+  input.value = [input.value.trim(), clean].filter(Boolean).join(' ');
+  state.voiceReplyPending = true;
+  $('chat-form').requestSubmit();
+  return true;
+}
+
+function voiceErrorMessage(error) {
+  const code = String(error?.error || error?.code || error?.message || '').toLowerCase();
+  if (code.includes('permission') || code.includes('denied') || code.includes('not-allowed')) return 'Galaxy не получил доступ к микрофону. Разреши доступ к микрофону в настройках Android.';
+  if (code.includes('no-match') || code.includes('no-speech') || code.includes('empty')) return 'Речь не распознана. Попробуй ещё раз и говори немного ближе к микрофону.';
+  if (code.includes('network')) return 'Служба распознавания речи недоступна. Проверь интернет и службу распознавания речи Android.';
+  if (code.includes('language') || code.includes('locale')) return 'На устройстве нет распознавания для выбранного языка. Выбери другой язык в настройках Galaxy.';
+  return 'Не удалось запустить распознавание речи. Проверь разрешение микрофона и службу распознавания речи Android.';
+}
+
+async function startNativeVoiceChat(plugin) {
+  const session = { kind: 'native', plugin };
+  state.recognition = session;
+  setMicRecording(true);
+  try {
+    const available = await plugin.available?.();
+    if (available && available.available === false) throw new Error('speech recognition unavailable');
+
+    if (plugin.checkPermissions && plugin.requestPermissions) {
+      let permissions = await plugin.checkPermissions();
+      if (permissions?.speechRecognition !== 'granted') permissions = await plugin.requestPermissions();
+      if (permissions?.speechRecognition && permissions.speechRecognition !== 'granted') throw new Error('microphone permission denied');
+    }
+
+    const result = await plugin.start({
+      language: localStorage.getItem('galaxy.recognitionLanguage') || 'ru-RU',
+      maxResults: 1,
+      prompt: 'Говори с Galaxy',
+      partialResults: false,
+      popup: true
+    });
+    const transcript = Array.isArray(result?.matches) ? result.matches[0] : '';
+    if (state.recognition === session && !appendVoiceTranscript(transcript)) alert('Речь не распознана. Попробуй ещё раз.');
+  } catch (error) {
+    console.warn('Galaxy: native speech recognition failed:', error);
+    alert(voiceErrorMessage(error));
+  } finally {
+    if (state.recognition === session) state.recognition = null;
+    setMicRecording(false);
+  }
+}
+
+function startWebVoiceChat(SpeechRecognition) {
+  const recognition = new SpeechRecognition();
+  state.recognition = recognition;
+  setMicRecording(true);
+  recognition.lang = localStorage.getItem('galaxy.recognitionLanguage') || 'ru-RU';
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
+  recognition.onresult = event => {
+    const transcript = event.results?.[0]?.[0]?.transcript || '';
+    if (!appendVoiceTranscript(transcript)) alert('Речь не распознана. Попробуй ещё раз.');
+  };
+  recognition.onerror = event => {
+    if (event.error !== 'aborted') alert(voiceErrorMessage(event));
+  };
+  recognition.onend = () => {
+    if (state.recognition === recognition) state.recognition = null;
+    setMicRecording(false);
+  };
+  try { recognition.start(); }
+  catch (error) {
+    state.recognition = null;
+    setMicRecording(false);
+    alert(voiceErrorMessage(error));
+  }
+}
+
+async function toggleVoiceChat() {
+  if (state.recognition) {
+    const active = state.recognition;
+    state.recognition = null;
+    setMicRecording(false);
+    try {
+      if (active.kind === 'native') await active.plugin.stop?.();
+      else active.stop?.();
+    } catch (error) { console.warn('Galaxy: stop listening failed:', error); }
+    return;
+  }
+
+  if (isAndroidApp()) {
+    const plugin = nativePlugins().SpeechRecognition;
+    if (!plugin?.start) {
+      alert('Голосовой модуль не найден в этой APK. Установи зависимости проекта и запусти новую Android-сборку.');
+      return;
+    }
+    await startNativeVoiceChat(plugin);
+    return;
+  }
+
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognition) {
+    alert('Голосовой ввод не поддерживается этим браузером. Открой Galaxy в Chrome или используй Android APK с установленным голосовым модулем.');
+    return;
+  }
+  startWebVoiceChat(SpeechRecognition);
+}
+
+$('test-voice').addEventListener('click',()=>speakText('Привет! Я Galaxy. Проверка голосовых настроек.'));
+$('stop-voice').addEventListener('click',stopSpeech);
+$('open-memory').addEventListener('click',()=>showPage('memory'));
+if ('speechSynthesis' in window) window.speechSynthesis.onvoiceschanged=()=>{if(!$('settings-page').classList.contains('hidden'))loadSettings();};
+$('voice-input').innerHTML = iconSvg('mic'); $('voice-input').title = 'Голосовой чат'; $('voice-input').setAttribute('aria-label', 'Голосовой чат'); $('voice-input').addEventListener('click', toggleVoiceChat);
 
 $('image-tool').addEventListener('click',()=>{$('image-modal').classList.remove('hidden');$('image-prompt').focus();}); $('close-image-modal').addEventListener('click',()=>$('image-modal').classList.add('hidden')); $('image-modal').addEventListener('click',e=>{if(e.target===$('image-modal'))$('image-modal').classList.add('hidden');});
 $('generate-image').addEventListener('click',async()=>{ const prompt=$('image-prompt').value.trim(); if(!prompt){$('image-status').textContent='Сначала опиши изображение.';return;} const button=$('generate-image');button.disabled=true;$('image-status').textContent='Создаю изображение…'; try{const response=await apiFetch(`${API_BASE}/api/images/generate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Ошибка генерации.');const src=data.url||(data.b64?`data:${data.mimeType||'image/png'};base64,${data.b64}`:'');if(!src)throw new Error('Модель не вернула изображение.');if(!currentChat())newChat();addToChat('user',`Создать изображение: ${prompt}`);const bubble=renderMessage('assistant','Готово. Вот созданное изображение:',[src]);const chat=currentChat();chat.messages.push({role:'assistant',text:'Готово. Вот созданное изображение:',images:[src]});saveState();$('image-modal').classList.add('hidden');$('image-status').textContent='';}catch(error){$('image-status').textContent=error.message;}finally{button.disabled=false;} });
