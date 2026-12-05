@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
 const API_BASE = (window.GALAXY_API_BASE_URL || '').replace(/\/$/, '');
-const state = { attachments: [], chats: [], currentChatId: null, recognition: null, voiceReplyPending: false, voiceModeActive: false, voiceModeRecognizer: null, voiceModeSpeaking: false, token: localStorage.getItem('galaxy.authToken') || '', user: null };
+const state = { attachments: [], chats: [], currentChatId: null, draftChat: null, recognition: null, voiceReplyPending: false, voiceModeActive: false, voiceModeRecognizer: null, voiceModeSpeaking: false, token: localStorage.getItem('galaxy.authToken') || '', user: null };
 
 function loadState() { state.chats = []; state.currentChatId = null; }
 let saveTimer;
@@ -135,7 +135,7 @@ async function refreshChatTitlesFromServer() {
     let changed = false;
     for (const remote of remoteChats) {
       const local = state.chats.find(chat => chat.id === remote.id);
-      if (local && remote.title && local.title !== remote.title) {
+      if (local && remote.title && remote.title !== 'Новый чат' && local.title !== remote.title) {
         local.title = remote.title;
         changed = true;
       }
@@ -146,6 +146,27 @@ async function refreshChatTitlesFromServer() {
     }
   } catch (error) {
     console.warn('Galaxy: chat title refresh failed', error);
+  }
+}
+
+async function generateChatTitle(chat, userMessage, assistantReply) {
+  if (!chat || chat.title !== 'Новый чат' || !userMessage) return;
+  try {
+    const response = await apiFetch(`${API_BASE}/api/chats/title`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userMessage, assistantReply })
+    });
+    if (!response.ok) return;
+    const data = await response.json();
+    const title = String(data.title || '').trim().replace(/[\r\n]+/g, ' ').replace(/^["'«»]+|["'«»]+$/g, '').slice(0, 60);
+    if (!title || !state.chats.some(item => item.id === chat.id)) return;
+    chat.title = title;
+    saveState();
+    renderHistory();
+    if (currentChat()?.id === chat.id) $('page-title').textContent = title;
+  } catch (error) {
+    console.warn('Galaxy: title generation failed:', error);
   }
 }
 
@@ -239,7 +260,7 @@ async function initAccount() {
   }
   updateAccountUI(); setupGoogleButton();
 }
-function currentChat() { return state.chats.find(c => c.id === state.currentChatId); }
+function currentChat() { return state.chats.find(c => c.id === state.currentChatId) || (state.draftChat?.id === state.currentChatId ? state.draftChat : null); }
 function makeId() { return `${Date.now()}-${Math.random().toString(16).slice(2)}`; }
 function esc(value) { return String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function markdownToHtml(value) {
@@ -277,12 +298,16 @@ function renderMessage(role, text, images = []) {
     catch { const area = document.createElement('textarea'); area.value = text || ''; document.body.append(area); area.select(); document.execCommand('copy'); area.remove(); }
   });
   actions.append(copy);
-  if (role === 'assistant' && text) { const speak = document.createElement('button'); speak.type = 'button'; speak.className = 'icon-action'; speak.title = 'Озвучить ответ'; speak.setAttribute('aria-label', 'Озвучить ответ'); speak.innerHTML = iconSvg('speaker'); speak.disabled = text === 'Galaxy думает…'; speak.addEventListener('click', async () => { const messageText = String(text || '').trim(); if (!messageText || messageText === 'Galaxy думает…') return; try { await speakText(messageText); } catch (error) { console.warn('Galaxy: message speech failed:', error); } }); actions.append(speak); }
+  if (role === 'assistant' && text) { const speak = document.createElement('button'); speak.type = 'button'; speak.className = 'icon-action'; speak.title = 'Озвучить ответ'; speak.setAttribute('aria-label', 'Озвучить ответ'); speak.innerHTML = iconSvg('speaker'); speak.disabled = text === 'Galaxy думает…'; speak.addEventListener('click', async () => { const messageText = String(content.innerText || content.textContent || '').trim(); if (!messageText || messageText === 'Galaxy думает…') return; try { await speakText(messageText); } catch (error) { console.warn('Galaxy: message speech failed:', error); } }); actions.append(speak); }
   bubble.append(actions); messages.append(bubble); messages.scrollTop = messages.scrollHeight; return bubble;
 }
 function addToChat(role, text, images = []) {
-  const chat = currentChat(); if (!chat) return;
-  chat.messages.push({ role, text, images }); if (chat.title === 'Новый чат' && role === 'user') chat.title = text.slice(0, 42) || 'Новый чат';
+  let chat = currentChat(); if (!chat) return;
+  if (chat === state.draftChat && role === 'user') {
+    state.chats.push(chat);
+    state.draftChat = null;
+  }
+  chat.messages.push({ role, text, images });
   saveState(); renderHistory(); return renderMessage(role, text, images);
 }
 function renderChat() {
@@ -293,6 +318,7 @@ function renderChat() {
   $('page-title').textContent = chat?.title || 'Новый чат';
 }
 function renderHistory() {
+  document.querySelectorAll('.history-menu').forEach(menu => menu.remove());
   const list = $('chat-history'); list.innerHTML = '';
   const clearButton = $('delete-all-chats');
   if (clearButton) clearButton.disabled = state.chats.length === 0;
@@ -320,12 +346,20 @@ function renderHistory() {
     moreButton.addEventListener('click', event => {
       event.stopPropagation();
       document.querySelectorAll('.history-menu').forEach(other => { if (other !== menu) other.classList.add('hidden'); });
+      const wasHidden = menu.classList.contains('hidden');
       menu.classList.toggle('hidden');
+      if (wasHidden) {
+        const rect = moreButton.getBoundingClientRect();
+        menu.style.position = 'fixed';
+        menu.style.top = `${Math.min(rect.bottom + 4, window.innerHeight - 92)}px`;
+        menu.style.left = `${Math.max(8, Math.min(rect.right - 154, window.innerWidth - 162))}px`;
+      }
     });
     renameButton.addEventListener('click', event => { event.stopPropagation(); menu.classList.add('hidden'); renameChat(chat.id); });
     deleteButton.addEventListener('click', event => { event.stopPropagation(); menu.classList.add('hidden'); deleteChat(chat.id); });
     menu.append(renameButton, deleteButton);
-    row.append(selectButton, moreButton, menu); list.append(row);
+    document.body.append(menu);
+    row.append(selectButton, moreButton); list.append(row);
   });
 }
 
@@ -396,7 +430,8 @@ async function deleteAllChats() {
 }
 
 document.addEventListener('click', () => document.querySelectorAll('.history-menu').forEach(menu => menu.classList.add('hidden')));
-function newChat() { const chat = { id: makeId(), title: 'Новый чат', messages: [], createdAt: Date.now() }; state.chats.push(chat); state.currentChatId = chat.id; saveState(); renderChat(); renderHistory(); showPage('chat'); $('message-input').focus(); }
+document.addEventListener('keydown', event => { if (event.key === 'Escape') document.querySelectorAll('.history-menu').forEach(menu => menu.classList.add('hidden')); });
+function newChat() { const chat = { id: makeId(), title: 'Новый чат', messages: [], createdAt: Date.now() }; state.draftChat = chat; state.currentChatId = chat.id; renderChat(); renderHistory(); showPage('chat'); $('message-input').focus(); }
 function showPage(page) {
   ['chat','memory','settings'].forEach(name => { $(`${name}-page`).classList.toggle('hidden', name !== page); document.querySelector(`.nav[data-page="${name}"]`)?.classList.toggle('active', name === page); });
   $('page-title').textContent = page === 'chat' ? (currentChat()?.title || 'Новый чат') : page === 'memory' ? 'Память' : 'Настройки';
@@ -446,6 +481,8 @@ $('chat-form').addEventListener('submit', async event => {
   if (!currentChat()) newChat();
   const attachments = state.attachments.splice(0); updateAttachmentPreview(); input.value = '';
   const attachmentNames = attachments.map(a => a.name).join(', ');
+  const titleUserMessage = message || `Анализ файлов: ${attachmentNames}`;
+  const activeChatForTitle = currentChat();
   addToChat('user', `${message}${attachmentNames ? `\n\nФайлы: ${attachmentNames}` : ''}`);
   const pending = renderMessage('assistant','Galaxy думает…'); const button = $('send-button'); button.disabled = true;
   try {
@@ -456,6 +493,7 @@ $('chat-form').addEventListener('submit', async event => {
     const images = (data.images || []).map(item => item.url || (item.b64 ? `data:image/png;base64,${item.b64}` : '')).filter(Boolean);
     images.forEach(src => { const img = document.createElement('img'); img.className='bubble-image'; img.src=src; img.alt='Изображение из ответа'; pending.append(img); });
     const chat = currentChat(); if (chat) { chat.messages.push({ role:'assistant', text:data.reply || data.error || '', images }); saveState(); }
+    if (activeChatForTitle && titleUserMessage && data.reply) await generateChatTitle(activeChatForTitle, titleUserMessage, data.reply);
     const pendingSpeak = pending.querySelector('.bubble-actions .icon-action[aria-label="Озвучить ответ"]');
     if (pendingSpeak) pendingSpeak.disabled = false;
     if (speakThisReply && data.reply) {
@@ -533,14 +571,21 @@ async function loadNativeVoiceOptions() {
     const voices = Array.isArray(result?.voices) ? result.voices : [];
     nativeVoicesCache = voices;
     const select = $('voice-setting');
-    const saved = localStorage.getItem('galaxy.nativeVoice') || '';
+    let saved = localStorage.getItem('galaxy.nativeVoice') || '';
     select.innerHTML = '<option value="">Системный голос</option>';
     voices.forEach((voice, index) => {
       const option = document.createElement('option');
-      option.value = String(index);
+      option.value = voice.voiceURI || `${voice.name || `Голос ${index + 1}`}|${voice.lang || ''}`;
       option.textContent = `${voice.name || `Голос ${index + 1}`} (${voice.lang || 'система'})`;
       select.append(option);
     });
+    if (/^\d+$/.test(saved)) {
+      const legacyVoice = voices[Number(saved)];
+      if (legacyVoice) {
+        saved = legacyVoice.voiceURI || `${legacyVoice.name || ''}|${legacyVoice.lang || ''}`;
+        localStorage.setItem('galaxy.nativeVoice', saved);
+      }
+    }
     select.value = saved;
   } catch (error) {
     console.warn('Galaxy: native voice list unavailable:', error);
@@ -571,6 +616,8 @@ function speechPlainText(text) {
     .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1')
     .replace(/https?:\/\/\S+/g, ' ссылка ')
     .replace(/<[^>]*>/g, ' ')
+    .replace(/^\s*(?:GALAXY|Galaxy)\s*[:：-]\s*/gm, '')
+    .replace(/(^|\s)(\d{1,2})\s*[.)/]\s*(?=\S)/g, '$1')
     .replace(/&nbsp;|&#160;/gi, ' ')
     .replace(/&amp;/gi, ' и ')
     .replace(/&lt;/gi, ' меньше ')
@@ -622,15 +669,19 @@ async function speakText(text) {
       await ensureNativeVoices();
       const options = { text: clean, lang, rate, pitch: 1, volume: 1, queueStrategy: 0 };
       const selectedVoice = localStorage.getItem('galaxy.nativeVoice') || '';
-      const selectedIndex = selectedVoice !== '' ? Number(selectedVoice) : -1;
-      const selected = Number.isInteger(selectedIndex) && selectedIndex >= 0 ? nativeVoicesCache[selectedIndex] : null;
+      const legacyIndex = /^\d+$/.test(selectedVoice) ? Number(selectedVoice) : -1;
+      const selectedIndex = selectedVoice
+        ? nativeVoicesCache.findIndex(voice => voice?.voiceURI === selectedVoice || `${voice?.name || ''}|${voice?.lang || ''}` === selectedVoice)
+        : -1;
+      const resolvedSelectedIndex = selectedIndex >= 0 ? selectedIndex :
+        (Number.isInteger(legacyIndex) && legacyIndex >= 0 && legacyIndex < nativeVoicesCache.length ? legacyIndex : -1);
+      const selected = resolvedSelectedIndex >= 0 ? nativeVoicesCache[resolvedSelectedIndex] : null;
       const languageMatches = voice => voice?.lang && voice.lang.toLowerCase().split('-')[0] === lang.toLowerCase().split('-')[0];
       if (selected && languageMatches(selected)) {
-        options.voice = selectedIndex;
+        options.voice = resolvedSelectedIndex;
         options.lang = selected.lang;
       } else {
-        // A voice in another language often reads Russian text as transliteration.
-        // Prefer a matching installed voice; otherwise let Android choose its default.
+        // A voice in a different language can read the message as fragments or transliteration.
         const matchingIndex = nativeVoicesCache.findIndex(languageMatches);
         if (matchingIndex >= 0) {
           options.voice = matchingIndex;
@@ -648,8 +699,11 @@ async function speakText(text) {
     await new Promise((resolve, reject) => {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(clean);
+      const voices = window.speechSynthesis.getVoices();
       const selected = localStorage.getItem('galaxy.voice');
-      const voice = window.speechSynthesis.getVoices().find(item => item.name === selected);
+      const selectedVoice = voices.find(item => item.name === selected);
+      const sameLanguage = item => item?.lang && item.lang.toLowerCase().split('-')[0] === lang.toLowerCase().split('-')[0];
+      const voice = selectedVoice && sameLanguage(selectedVoice) ? selectedVoice : (voices.find(sameLanguage) || null);
       if (voice) utterance.voice = voice;
       utterance.lang = voice?.lang || lang;
       utterance.rate = rate;
