@@ -52,8 +52,9 @@ body.light{color-scheme:light;--bg:#f5f2fa;--panel:#fff;--panel2:#f1ebfa;--line:
 @keyframes galaxyStatusPulse{0%,100%{opacity:.45;transform:scale(.8)}50%{opacity:1;transform:scale(1.2)}}
 @media(prefers-reduced-motion:reduce){.processing-status-text,.processing-status-dot{animation:none}}
 
-/* Reliable chat action menu: render above the scrollable sidebar */
-.history-more{opacity:1;pointer-events:auto;flex:0 0 32px;width:32px;height:32px}
-.history-menu{position:fixed;z-index:1000;min-width:154px;max-width:calc(100vw - 16px);padding:5px;background:#21192e;border:1px solid #49365e;border-radius:10px;box-shadow:0 12px 30px #0008;display:flex;flex-direction:column;gap:2px}
-.history-menu.hidden{display:none!important}
-.history-menu button{width:100%;min-height:36px;cursor:pointer}
+/* Keep chat action menus above the scrolling sidebar on desktop and Android. */
+.history-menu{position:fixed;z-index:120;max-height:min(70vh,320px);overflow:auto}
+.history-more{opacity:1;flex-shrink:0;touch-action:manipulation}
+.history-row{z-index:1}
+.history-row:focus-within{z-index:121}
+.processing-status{margin:2px 0 0 13px}
