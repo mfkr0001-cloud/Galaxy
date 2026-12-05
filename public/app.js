@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
 const API_BASE = (window.GALAXY_API_BASE_URL || '').replace(/\/$/, '');
-const state = { attachments: [], chats: [], currentChatId: null, recognition: null, voiceReplyPending: false, token: localStorage.getItem('galaxy.authToken') || '', user: null };
+const state = { attachments: [], chats: [], currentChatId: null, recognition: null, voiceReplyPending: false, voiceModeActive: false, voiceModeRecognizer: null, voiceModeSpeaking: false, token: localStorage.getItem('galaxy.authToken') || '', user: null };
 
 function loadState() { state.chats = []; state.currentChatId = null; }
 let saveTimer;
@@ -252,7 +252,7 @@ function renderMessage(role, text, images = []) {
     catch { const area = document.createElement('textarea'); area.value = text || ''; document.body.append(area); area.select(); document.execCommand('copy'); area.remove(); }
   });
   actions.append(copy);
-  if (role === 'assistant' && text) { const speak = document.createElement('button'); speak.type = 'button'; speak.className = 'icon-action'; speak.title = 'Озвучить ответ'; speak.setAttribute('aria-label', 'Озвучить ответ'); speak.innerHTML = iconSvg('speaker'); speak.addEventListener('click', () => speakText(text)); actions.append(speak); }
+  if (role === 'assistant' && text) { const speak = document.createElement('button'); speak.type = 'button'; speak.className = 'icon-action'; speak.title = 'Озвучить ответ'; speak.setAttribute('aria-label', 'Озвучить ответ'); speak.innerHTML = iconSvg('speaker'); speak.disabled = text === 'Galaxy думает…'; speak.addEventListener('click', () => { const currentText = content.innerText || content.textContent || ''; if (currentText.trim() && currentText.trim() !== 'Galaxy думает…') speakText(currentText); }); actions.append(speak); }
   bubble.append(actions); messages.append(bubble); messages.scrollTop = messages.scrollHeight; return bubble;
 }
 function addToChat(role, text, images = []) {
@@ -334,8 +334,29 @@ $('chat-form').addEventListener('submit', async event => {
     const images = (data.images || []).map(item => item.url || (item.b64 ? `data:image/png;base64,${item.b64}` : '')).filter(Boolean);
     images.forEach(src => { const img = document.createElement('img'); img.className='bubble-image'; img.src=src; img.alt='Изображение из ответа'; pending.append(img); });
     const chat = currentChat(); if (chat) { chat.messages.push({ role:'assistant', text:data.reply || data.error || '', images }); saveState(); }
-    if (speakThisReply && data.reply) await speakText(data.reply);
-  } catch { pending.querySelector('.bubble-content').textContent = 'Не удалось связаться с сервером Galaxy.'; }
+    const pendingSpeak = pending.querySelector('.bubble-actions .icon-action[aria-label="Озвучить ответ"]');
+    if (pendingSpeak) pendingSpeak.disabled = false;
+    if (speakThisReply && data.reply) {
+      if (state.voiceModeActive) {
+        state.voiceModeSpeaking = true;
+        setVoiceModeStatus('speaking');
+      }
+      try { await speakText(data.reply); }
+      catch (speechError) {
+        console.warn('Galaxy: reply speech failed:', speechError);
+        if (state.voiceModeActive) setVoiceModeStatus('error', 'Не удалось озвучить ответ. Проверь настройки голоса.');
+      }
+      if (state.voiceModeActive) {
+        state.voiceModeSpeaking = false;
+        await startVoiceModeListening();
+      }
+    }
+  } catch {
+    pending.querySelector('.bubble-content').textContent = 'Не удалось связаться с сервером Galaxy.';
+    const pendingSpeak = pending.querySelector('.bubble-actions .icon-action[aria-label="Озвучить ответ"]');
+    if (pendingSpeak) pendingSpeak.disabled = true;
+    if (state.voiceModeActive) setVoiceModeStatus('error', 'Не удалось получить ответ. Нажми на круг, чтобы повторить.');
+  }
   finally { button.disabled = false; $('messages').scrollTop = $('messages').scrollHeight; }
 });
 $('message-input').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); $('chat-form').requestSubmit(); } });
@@ -350,14 +371,35 @@ async function loadMemories() {
 $('memory-form').addEventListener('submit', async event => { event.preventDefault(); const content=$('memory-content').value.trim(); if(!content)return; try { const response=await apiFetch(`${API_BASE}/api/memory`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content,category:$('memory-category').value})}); if(!response.ok)throw new Error(); $('memory-content').value=''; loadMemories(); } catch { alert('Не удалось сохранить запись.'); } });
 
 function loadSettings() {
-  $('theme-setting').value=localStorage.getItem('galaxy.theme')||'dark'; $('accent-setting').value=localStorage.getItem('galaxy.accent')||'purple'; $('speak-setting').checked=localStorage.getItem('galaxy.speak')==='true'; $('memory-setting').checked=localStorage.getItem('galaxy.useMemory')!=='false'; $('default-mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').value=$('default-mode').value; $('recognition-language').value=localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU'; $('voice-rate').value=localStorage.getItem('galaxy.voiceRate')||'1';
-  if ('speechSynthesis' in window) {
-    const voices=window.speechSynthesis.getVoices(); const select=$('voice-setting'); const saved=localStorage.getItem('galaxy.voice')||'';
-    select.innerHTML='<option value="">Системный голос</option>';
-    voices.forEach(v=>{const option=document.createElement('option');option.value=v.name;option.textContent=`${v.name} (${v.lang})`;select.append(option);});
-    if (!isAndroidApp()) select.value=saved;
+  $('theme-setting').value=localStorage.getItem('galaxy.theme')||'dark';
+  $('accent-setting').value=localStorage.getItem('galaxy.accent')||'purple';
+  $('speak-setting').checked=localStorage.getItem('galaxy.speak')==='true';
+  $('memory-setting').checked=localStorage.getItem('galaxy.useMemory')!=='false';
+  $('default-mode').value=localStorage.getItem('galaxy.mode')||'online';
+  $('mode').value=$('default-mode').value;
+  $('recognition-language').value=localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU';
+  $('voice-rate').value=localStorage.getItem('galaxy.voiceRate')||'1';
+  refreshVoiceOptions();
+}
+
+function refreshVoiceOptions() {
+  const select = $('voice-setting');
+  if (!select) return;
+  if (isAndroidApp()) {
+    loadNativeVoiceOptions();
+    return;
   }
-  loadNativeVoiceOptions();
+  const voices = ('speechSynthesis' in window) ? window.speechSynthesis.getVoices() : [];
+  const saved = localStorage.getItem('galaxy.voice') || '';
+  select.innerHTML = '<option value="">Системный голос</option>';
+  voices.forEach(voice => {
+    const option = document.createElement('option');
+    option.value = voice.name;
+    option.textContent = `${voice.name} (${voice.lang})`;
+    select.append(option);
+  });
+  select.value = saved;
+  if (saved && select.value !== saved) localStorage.removeItem('galaxy.voice');
 }
 
 async function loadNativeVoiceOptions() {
@@ -395,6 +437,7 @@ async function stopSpeech() {
     try { await tts.stop(); } catch (error) { console.warn('Galaxy: native TTS stop failed:', error); }
   }
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  state.voiceModeSpeaking = false;
 }
 
 async function speakText(text) {
@@ -403,7 +446,6 @@ async function speakText(text) {
   const lang = localStorage.getItem('galaxy.recognitionLanguage') || 'ru-RU';
   const rate = Math.max(0.7, Math.min(1.3, Number(localStorage.getItem('galaxy.voiceRate') || 1)));
 
-  // Android WebView does not consistently expose Web Speech TTS. Use the native Capacitor plugin first.
   const nativeTts = isAndroidApp() ? nativePlugins().TextToSpeech : null;
   if (nativeTts?.speak) {
     try {
@@ -419,139 +461,200 @@ async function speakText(text) {
   }
 
   if ('speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined') {
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(clean);
-    const selected = localStorage.getItem('galaxy.voice');
-    const voice = window.speechSynthesis.getVoices().find(item => item.name === selected);
-    if (voice) utterance.voice = voice;
-    utterance.lang = voice?.lang || lang;
-    utterance.rate = rate;
-    window.speechSynthesis.speak(utterance);
+    await new Promise((resolve, reject) => {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(clean);
+      const selected = localStorage.getItem('galaxy.voice');
+      const voice = window.speechSynthesis.getVoices().find(item => item.name === selected);
+      if (voice) utterance.voice = voice;
+      utterance.lang = voice?.lang || lang;
+      utterance.rate = rate;
+      utterance.onend = () => resolve();
+      utterance.onerror = event => {
+        if (event.error === 'canceled' || event.error === 'interrupted') resolve();
+        else reject(new Error(event.error || 'speech synthesis failed'));
+      };
+      window.speechSynthesis.speak(utterance);
+    });
     return;
   }
 
-  alert('Не удалось запустить озвучку. Проверь, что в Android установлена служба преобразования текста в речь, и пересобери APK с голосовыми плагинами.');
+  throw new Error('Озвучка не поддерживается на этом устройстве.');
 }
 
 function setMicRecording(active) {
   const button = $('voice-input');
+  if (!button) return;
   button.classList.toggle('recording', active);
-  button.title = active ? 'Остановить запись' : 'Голосовой чат';
+  button.title = active ? 'Идёт запись' : 'Голосовой режим';
   button.setAttribute('aria-label', button.title);
 }
 
-function appendVoiceTranscript(transcript) {
-  const clean = String(transcript || '').trim();
-  if (!clean) return false;
-  const input = $('message-input');
-  input.value = [input.value.trim(), clean].filter(Boolean).join(' ');
-  state.voiceReplyPending = true;
-  $('chat-form').requestSubmit();
-  return true;
+function setVoiceModeStatus(status, message) {
+  const modal = $('voice-mode');
+  const orb = $('voice-mode-orb');
+  const label = $('voice-mode-status');
+  const detail = $('voice-mode-detail');
+  if (!modal || !orb || !label || !detail) return;
+  modal.dataset.state = status;
+  orb.classList.toggle('is-listening', status === 'listening');
+  orb.classList.toggle('is-thinking', status === 'thinking');
+  orb.classList.toggle('is-speaking', status === 'speaking');
+  label.textContent = status === 'listening' ? 'Слушаю тебя' :
+    status === 'thinking' ? 'Galaxy думает' :
+    status === 'speaking' ? 'Galaxy говорит' :
+    status === 'error' ? 'Не получилось' : 'Голосовой режим';
+  detail.textContent = message || (status === 'listening' ? 'Говори — после паузы я отправлю сообщение' :
+    status === 'thinking' ? 'Готовлю ответ…' :
+    status === 'speaking' ? 'Можешь нажать на круг, чтобы перебить меня' :
+    status === 'error' ? 'Нажми на круг, чтобы попробовать снова' : 'Нажми на круг, чтобы начать говорить');
 }
 
-function voiceErrorMessage(error) {
-  const code = String(error?.error || error?.code || error?.message || '').toLowerCase();
-  if (code.includes('permission') || code.includes('denied') || code.includes('not-allowed')) return 'Galaxy не получил доступ к микрофону. Разреши доступ к микрофону в настройках Android.';
-  if (code.includes('no-match') || code.includes('no-speech') || code.includes('empty')) return 'Речь не распознана. Попробуй ещё раз и говори немного ближе к микрофону.';
-  if (code.includes('network')) return 'Служба распознавания речи недоступна. Проверь интернет и службу распознавания речи Android.';
-  if (code.includes('language') || code.includes('locale')) return 'На устройстве нет распознавания для выбранного языка. Выбери другой язык в настройках Galaxy.';
-  return 'Не удалось запустить распознавание речи. Проверь разрешение микрофона и службу распознавания речи Android.';
-}
-
-async function startNativeVoiceChat(plugin) {
-  const session = { kind: 'native', plugin };
-  state.recognition = session;
-  setMicRecording(true);
+function stopVoiceRecognition() {
+  const active = state.voiceModeRecognizer;
+  state.voiceModeRecognizer = null;
+  if (!active) return;
   try {
-    const available = await plugin.available?.();
-    if (available && available.available === false) throw new Error('speech recognition unavailable');
-
-    if (plugin.checkPermissions && plugin.requestPermissions) {
-      let permissions = await plugin.checkPermissions();
-      if (permissions?.speechRecognition !== 'granted') permissions = await plugin.requestPermissions();
-      if (permissions?.speechRecognition && permissions.speechRecognition !== 'granted') throw new Error('microphone permission denied');
-    }
-
-    const result = await plugin.start({
-      language: localStorage.getItem('galaxy.recognitionLanguage') || 'ru-RU',
-      maxResults: 1,
-      prompt: 'Говори с Galaxy',
-      partialResults: false,
-      popup: true
-    });
-    const transcript = Array.isArray(result?.matches) ? result.matches[0] : '';
-    if (state.recognition === session && !appendVoiceTranscript(transcript)) alert('Речь не распознана. Попробуй ещё раз.');
-  } catch (error) {
-    console.warn('Galaxy: native speech recognition failed:', error);
-    alert(voiceErrorMessage(error));
-  } finally {
-    if (state.recognition === session) state.recognition = null;
-    setMicRecording(false);
-  }
+    if (active.kind === 'native') active.plugin.stop?.();
+    else active.stop?.();
+  } catch (error) { console.warn('Galaxy: stop voice recognition failed:', error); }
 }
 
-function startWebVoiceChat(SpeechRecognition) {
-  const recognition = new SpeechRecognition();
-  state.recognition = recognition;
-  setMicRecording(true);
-  recognition.lang = localStorage.getItem('galaxy.recognitionLanguage') || 'ru-RU';
-  recognition.interimResults = false;
-  recognition.maxAlternatives = 1;
-  recognition.onresult = event => {
-    const transcript = event.results?.[0]?.[0]?.transcript || '';
-    if (!appendVoiceTranscript(transcript)) alert('Речь не распознана. Попробуй ещё раз.');
-  };
-  recognition.onerror = event => {
-    if (event.error !== 'aborted') alert(voiceErrorMessage(event));
-  };
-  recognition.onend = () => {
-    if (state.recognition === recognition) state.recognition = null;
-    setMicRecording(false);
-  };
-  try { recognition.start(); }
-  catch (error) {
-    state.recognition = null;
-    setMicRecording(false);
-    alert(voiceErrorMessage(error));
-  }
+function closeVoiceMode() {
+  state.voiceModeActive = false;
+  stopVoiceRecognition();
+  stopSpeech();
+  $('voice-mode')?.classList.add('hidden');
+  setMicRecording(false);
 }
 
-async function toggleVoiceChat() {
-  if (state.recognition) {
-    const active = state.recognition;
-    state.recognition = null;
-    setMicRecording(false);
-    try {
-      if (active.kind === 'native') await active.plugin.stop?.();
-      else active.stop?.();
-    } catch (error) { console.warn('Galaxy: stop listening failed:', error); }
+function openVoiceMode() {
+  state.voiceModeActive = true;
+  $('voice-mode').classList.remove('hidden');
+  setVoiceModeStatus('idle');
+  startVoiceModeListening();
+}
+
+function submitVoiceTranscript(transcript) {
+  const clean = String(transcript || '').trim();
+  if (!clean) {
+    setVoiceModeStatus('error', 'Не расслышал. Нажми на круг и повтори.');
     return;
   }
+  $('message-input').value = clean;
+  state.voiceReplyPending = true;
+  setVoiceModeStatus('thinking');
+  $('chat-form').requestSubmit();
+}
+
+async function startVoiceModeListening() {
+  if (!state.voiceModeActive || state.voiceModeRecognizer || state.voiceModeSpeaking) return;
+  const language = localStorage.getItem('galaxy.recognitionLanguage') || 'ru-RU';
+  setVoiceModeStatus('listening');
+  setMicRecording(true);
 
   if (isAndroidApp()) {
     const plugin = nativePlugins().SpeechRecognition;
     if (!plugin?.start) {
-      alert('Голосовой модуль не найден в этой APK. Установи зависимости проекта и запусти новую Android-сборку.');
+      setMicRecording(false);
+      setVoiceModeStatus('error', 'Голосовой модуль не найден в APK. Нужна новая Android-сборка.');
       return;
     }
-    await startNativeVoiceChat(plugin);
+    const session = { kind: 'native', plugin };
+    state.voiceModeRecognizer = session;
+    try {
+      const available = await plugin.available?.();
+      if (available && available.available === false) throw new Error('speech recognition unavailable');
+      if (plugin.checkPermissions && plugin.requestPermissions) {
+        let permissions = await plugin.checkPermissions();
+        if (permissions?.speechRecognition !== 'granted') permissions = await plugin.requestPermissions();
+        if (permissions?.speechRecognition && permissions.speechRecognition !== 'granted') throw new Error('microphone permission denied');
+      }
+      const result = await plugin.start({
+        language, maxResults: 1, prompt: 'Говори с Galaxy',
+        partialResults: false, popup: false
+      });
+      if (state.voiceModeRecognizer !== session || !state.voiceModeActive) return;
+      state.voiceModeRecognizer = null;
+      setMicRecording(false);
+      submitVoiceTranscript(Array.isArray(result?.matches) ? result.matches[0] : '');
+    } catch (error) {
+      if (state.voiceModeRecognizer === session) state.voiceModeRecognizer = null;
+      setMicRecording(false);
+      console.warn('Galaxy: voice mode recognition failed:', error);
+      setVoiceModeStatus('error', voiceErrorMessage(error));
+    }
     return;
   }
 
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
-    alert('Голосовой ввод не поддерживается этим браузером. Открой Galaxy в Chrome или используй Android APK с установленным голосовым модулем.');
+    setMicRecording(false);
+    setVoiceModeStatus('error', 'Этот браузер не поддерживает распознавание речи. Попробуй Chrome.');
     return;
   }
-  startWebVoiceChat(SpeechRecognition);
+  const recognition = new SpeechRecognition();
+  state.voiceModeRecognizer = recognition;
+  let transcript = '';
+  recognition.lang = language;
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
+  recognition.onresult = event => { transcript = event.results?.[0]?.[0]?.transcript || ''; };
+  recognition.onerror = event => {
+    if (event.error !== 'aborted') {
+      state.voiceModeRecognizer = null;
+      setMicRecording(false);
+      setVoiceModeStatus('error', voiceErrorMessage(event));
+    }
+  };
+  recognition.onend = () => {
+    if (state.voiceModeRecognizer !== recognition || !state.voiceModeActive) return;
+    state.voiceModeRecognizer = null;
+    setMicRecording(false);
+    if (transcript) submitVoiceTranscript(transcript);
+    else setVoiceModeStatus('error', 'Не расслышал. Нажми на круг и повтори.');
+  };
+  try { recognition.start(); }
+  catch (error) {
+    state.voiceModeRecognizer = null;
+    setMicRecording(false);
+    setVoiceModeStatus('error', voiceErrorMessage(error));
+  }
+}
+
+async function toggleVoiceModeOrb() {
+  if (state.voiceModeSpeaking) {
+    await stopSpeech();
+    setVoiceModeStatus('listening', 'Перебивай — я остановил ответ и слушаю тебя');
+    await startVoiceModeListening();
+    return;
+  }
+  if (state.voiceModeRecognizer) {
+    stopVoiceRecognition();
+    setMicRecording(false);
+    setVoiceModeStatus('idle', 'Пауза. Нажми на круг, чтобы продолжить');
+    return;
+  }
+  await startVoiceModeListening();
+}
+
+function voiceErrorMessage(error) {
+  const code = String(error?.error || error?.code || error?.message || '').toLowerCase();
+  if (code.includes('permission') || code.includes('denied') || code.includes('not-allowed')) return 'Galaxy не получил доступ к микрофону. Разреши доступ к микрофону в настройках устройства.';
+  if (code.includes('no-match') || code.includes('no-speech') || code.includes('empty')) return 'Речь не распознана. Попробуй ещё раз.';
+  if (code.includes('network')) return 'Служба распознавания речи недоступна. Проверь интернет.';
+  if (code.includes('language') || code.includes('locale')) return 'Для выбранного языка нет распознавания. Выбери другой язык в настройках.';
+  return 'Не удалось запустить распознавание. Проверь разрешение микрофона.';
 }
 
 $('test-voice').addEventListener('click',()=>speakText('Привет! Я Galaxy. Проверка голосовых настроек.'));
 $('stop-voice').addEventListener('click',stopSpeech);
 $('open-memory').addEventListener('click',()=>showPage('memory'));
-if ('speechSynthesis' in window) window.speechSynthesis.onvoiceschanged=()=>{if(!$('settings-page').classList.contains('hidden'))loadSettings();};
-$('voice-input').innerHTML = iconSvg('mic'); $('voice-input').title = 'Голосовой чат'; $('voice-input').setAttribute('aria-label', 'Голосовой чат'); $('voice-input').addEventListener('click', toggleVoiceChat);
+if ('speechSynthesis' in window) window.speechSynthesis.onvoiceschanged=()=>{if(!$('settings-page').classList.contains('hidden'))refreshVoiceOptions();};
+$('voice-input').innerHTML = iconSvg('mic'); $('voice-input').title = 'Голосовой режим'; $('voice-input').setAttribute('aria-label', 'Голосовой режим'); $('voice-input').addEventListener('click', openVoiceMode);
+$('voice-mode-orb').addEventListener('click', toggleVoiceModeOrb);
+$('voice-mode-close').addEventListener('click', closeVoiceMode);
+$('voice-mode').addEventListener('click', event => { if (event.target === $('voice-mode')) closeVoiceMode(); });
 
 $('image-tool').addEventListener('click',()=>{$('image-modal').classList.remove('hidden');$('image-prompt').focus();}); $('close-image-modal').addEventListener('click',()=>$('image-modal').classList.add('hidden')); $('image-modal').addEventListener('click',e=>{if(e.target===$('image-modal'))$('image-modal').classList.add('hidden');});
 $('generate-image').addEventListener('click',async()=>{ const prompt=$('image-prompt').value.trim(); if(!prompt){$('image-status').textContent='Сначала опиши изображение.';return;} const button=$('generate-image');button.disabled=true;$('image-status').textContent='Создаю изображение…'; try{const response=await apiFetch(`${API_BASE}/api/images/generate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Ошибка генерации.');const src=data.url||(data.b64?`data:${data.mimeType||'image/png'};base64,${data.b64}`:'');if(!src)throw new Error('Модель не вернула изображение.');if(!currentChat())newChat();addToChat('user',`Создать изображение: ${prompt}`);const bubble=renderMessage('assistant','Готово. Вот созданное изображение:',[src]);const chat=currentChat();chat.messages.push({role:'assistant',text:'Готово. Вот созданное изображение:',images:[src]});saveState();$('image-modal').classList.add('hidden');$('image-status').textContent='';}catch(error){$('image-status').textContent=error.message;}finally{button.disabled=false;} });

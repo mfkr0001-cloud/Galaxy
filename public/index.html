@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#100b1a">
   <title>Galaxy — Personal AI</title>
-  <link rel="stylesheet" href="style.css?v=0.5.2">
+  <link rel="stylesheet" href="style.css?v=0.6.1">
 </head>
 <body>
 <div class="app-shell">
@@ -62,6 +62,19 @@
   </main>
 </div>
 
+<div id="voice-mode" class="voice-mode-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="voice-mode-status" data-state="idle">
+  <div class="voice-mode-panel">
+    <button id="voice-mode-close" class="icon-btn voice-mode-close" type="button" aria-label="Закрыть голосовой режим">×</button>
+    <span class="eyebrow">GALAXY VOICE</span>
+    <h2 id="voice-mode-status">Голосовой режим</h2>
+    <p id="voice-mode-detail">Нажми на круг, чтобы начать говорить</p>
+    <button id="voice-mode-orb" class="voice-mode-orb" type="button" aria-label="Начать говорить">
+      <span class="voice-orb-core">✦</span>
+    </button>
+    <p class="voice-mode-tip">Нажми на круг во время ответа, чтобы перебить Galaxy</p>
+  </div>
+</div>
+
 <div id="account-modal" class="modal hidden" role="dialog" aria-modal="true">
   <div class="modal-card account-card">
     <button class="icon-btn account-close" id="account-close" aria-label="Закрыть">×</button>
@@ -74,6 +87,6 @@
   </div>
 </div>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
-<script src="config.js?v=0.5.2"></script><script src="app.js?v=0.6.0"></script>
+<script src="config.js?v=0.5.2"></script><script src="app.js?v=0.6.1"></script>
 </body>
 </html>

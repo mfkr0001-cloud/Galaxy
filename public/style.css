@@ -17,3 +17,23 @@ body.light{color-scheme:light;--bg:#f5f2fa;--panel:#fff;--panel2:#f1ebfa;--line:
 /* Visible account entry point on the welcome screen */
 .welcome-account{margin:18px auto 4px;display:flex;flex-direction:column;align-items:center;gap:7px}.welcome-account .primary-btn{min-height:42px}.welcome-account p{font-size:11px;color:var(--muted);margin:0}
 @media(max-width:760px){.topbar-actions{gap:6px}.account-button{padding:8px 11px;font-size:12px;max-width:110px}.welcome-account .primary-btn{max-width:100%;font-size:12px}}
+
+
+/* Full-screen conversational voice mode */
+.voice-mode-overlay{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:20px;background:radial-gradient(ellipse at 50% 42%,#39245c 0,#100b1b 58%,#08060d 100%)}
+.voice-mode-panel{width:min(100%,520px);min-height:min(620px,90dvh);position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:48px 24px 30px}
+.voice-mode-close{position:absolute;right:0;top:0;width:42px;height:42px;border-radius:50%;font-size:24px}
+.voice-mode-panel>.eyebrow{font-size:10px;letter-spacing:3px;margin-bottom:12px}
+.voice-mode-panel h2{font-size:27px;line-height:1.2;margin:0;color:#fff}
+.voice-mode-panel>p{color:#c4b5d8;max-width:330px;margin:10px auto 0;font-size:13px}
+.voice-mode-orb{position:relative;width:190px;height:190px;flex:0 0 190px;margin:55px 0 42px;border:1px solid #c3a2ff66;border-radius:50%;display:grid;place-items:center;background:radial-gradient(circle at 35% 28%,#d7c1ff,#8e5de0 43%,#44256e 72%,#211332 100%);box-shadow:0 0 35px #9e6cff55,0 0 0 15px #a77aff12,0 0 0 32px #a77aff09;transition:transform .2s,box-shadow .2s;touch-action:manipulation}
+.voice-mode-orb:active{transform:scale(.96)}
+.voice-orb-core{width:74px;height:74px;border-radius:25px;display:grid;place-items:center;background:#f3eaff;color:#7949bd;font-size:40px;box-shadow:0 8px 32px #1c0d34aa}
+.voice-mode-orb.is-listening{animation:voiceOrbListen 1.7s ease-in-out infinite}
+.voice-mode-orb.is-thinking{animation:voiceOrbThink 2.1s linear infinite}
+.voice-mode-orb.is-speaking{animation:voiceOrbSpeak .9s ease-in-out infinite alternate}
+.voice-mode-tip{font-size:11px!important;color:#9e8bb7!important}
+@keyframes voiceOrbListen{50%{box-shadow:0 0 48px #b58affaa,0 0 0 25px #a77aff20,0 0 0 48px #a77aff0b}}
+@keyframes voiceOrbThink{to{filter:hue-rotate(35deg);transform:rotate(360deg)}}
+@keyframes voiceOrbSpeak{to{transform:scale(1.06);box-shadow:0 0 60px #c29bffbb,0 0 0 22px #a77aff20}}
+@media(max-width:600px){.voice-mode-panel{min-height:80dvh;padding:54px 12px 24px}.voice-mode-panel h2{font-size:24px}.voice-mode-orb{width:166px;height:166px;flex-basis:166px;margin:48px 0 35px}.voice-orb-core{width:66px;height:66px;font-size:35px}}
