@@ -1,9 +1,6 @@
 
-// Galaxy configuration
-
-// Адрес сервера Galaxy
+ // Galaxy API configuration
 window.GALAXY_API_BASE_URL = "https://galaxy-ai-q09e.onrender.com";
 
-// Google OAuth Client ID
-// Замени значение ниже на настоящий Client ID из Google Cloud Console.
-window.GALAXY_GOOGLE_CLIENT_ID = "ВСТАВЬ_СВОЙ_CLIENT_ID.apps.googleusercontent.com";
+// Google OAuth 2.0 Client ID
+window.GALAXY_GOOGLE_CLIENT_ID = "901399469834-n905ti1vm56jc3ta6dsug9u6rcdu9g36.apps.googleusercontent.com";
