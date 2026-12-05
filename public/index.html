@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#100b1a">
+  <title>Galaxy — Personal AI</title>
+  <link rel="stylesheet" href="style.css?v=0.5.2">
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand-row">
+      <div class="brand"><div class="brand-icon">✦</div><div><strong>Galaxy</strong><small>PERSONAL AI</small></div></div>
+      <button class="icon-btn mobile-close" id="sidebar-close" aria-label="Закрыть меню">×</button>
+    </div>
+    <button class="new-chat" id="new-chat"><span>＋</span> Новый чат</button>
+    <button class="nav active" data-page="chat"><span class="nav-icon">◉</span> Чат</button>
+    <button class="nav" data-page="memory"><span class="nav-icon">▤</span> Память</button>
+    <button class="nav" data-page="settings"><span class="nav-icon">⚙</span> Настройки</button>
+    <div class="history-heading">НЕДАВНИЕ ЧАТЫ</div>
+    <div id="chat-history" class="chat-history"><div class="history-empty">Здесь появятся разговоры</div></div>
+    <div class="sidebar-bottom"><div class="status"><i></i><span id="connection-label">Проверка сервера…</span></div><small>Galaxy 0.4</small></div>
+  </aside>
+  <div class="sidebar-scrim" id="sidebar-scrim"></div>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-left"><button class="icon-btn menu-toggle" id="menu-toggle" aria-label="Открыть меню">☰</button><div><span class="eyebrow">PERSONAL INTELLIGENCE</span><h1 id="page-title">Новый чат</h1></div></div>
+      <div class="topbar-actions"><label class="mode-wrap"><span>Режим</span><select id="mode"><option value="online">Онлайн</option><option value="offline">Офлайн</option></select></label><button class="account-button" id="account-button">Войти</button></div>
+    </header>
+
+    <section id="chat-page" class="page chat-page">
+      <div id="messages" class="messages"><div class="welcome"><div class="welcome-orb">✦</div><h2>Чем займёмся?</h2><p>Я Galaxy. Могу помочь с вопросами, идеями, текстами и кодом.</p><div class="welcome-account"><button type="button" class="primary-btn" data-open-account>Войти через Google · сохранять чаты</button><p>Можно продолжить и без аккаунта — гостевые чаты не сохраняются.</p></div><div class="suggestions"><button data-prompt="Объясни мне сложную тему простыми словами">Объяснить тему</button><button data-prompt="Помоги написать или исправить код">Помочь с кодом</button><button data-prompt="Помоги придумать идею для проекта">Придумать проект</button></div></div></div>
+      <div id="attachment-preview" class="attachment-preview hidden"></div>
+      <form id="chat-form" class="composer-wrap">
+        <div class="composer-tools"><label class="tool-btn" for="file-input" title="Прикрепить файл">＋<span>Файл</span></label><input id="file-input" type="file" multiple accept="*/*"><button class="tool-btn" type="button" id="image-tool" title="Создать изображение">▧<span>Создать изображение</span></button><button class="tool-btn" type="button" id="file-create-tool" title="Создать файл с помощью Galaxy">＋<span>Создать файл</span></button><span class="tool-spacer"></span><button class="tool-btn voice-btn" type="button" id="voice-input" title="Голосовой ввод" aria-label="Голосовой ввод">🎙</button></div>
+        <div class="composer"><textarea id="message-input" rows="1" placeholder="Напиши сообщение Galaxy…" maxlength="8000"></textarea><button id="send-button" type="submit" aria-label="Отправить">↑</button></div>
+        <div class="composer-foot"><span>Galaxy может ошибаться — проверяй важную информацию.</span><span>Enter — отправить · Shift+Enter — новая строка</span></div>
+      </form>
+    </section>
+
+    <section id="memory-page" class="page content-page hidden">
+      <div class="section-intro"><div class="section-icon">▤</div><div><h2>Память Galaxy</h2><p>Просматривай и управляй фактами, которые Galaxy учитывает в разговорах.</p></div></div>
+      <form id="memory-form" class="memory-form"><input id="memory-content" maxlength="2000" placeholder="Добавить воспоминание…" required><select id="memory-category"><option value="general">Общее</option><option value="preference">Предпочтение</option><option value="project">Проект</option><option value="task">Задача</option></select><button type="submit" class="primary-btn">Сохранить</button></form>
+      <div id="memory-list" class="memory-list"></div>
+    </section>
+
+    <section id="settings-page" class="page content-page hidden">
+      <div class="section-intro"><div class="section-icon">⚙</div><div><h2>Настройки</h2><p>Настрой внешний вид и поведение Galaxy.</p></div></div>
+      <div class="settings-grid">
+        <article class="setting-card"><div><h3>Внешний вид</h3><p>Цветовая тема приложения</p></div><label class="setting-control"><span>Тема</span><select id="theme-setting"><option value="dark">Тёмная</option><option value="light">Светлая</option></select></label><label class="setting-control"><span>Акцентный цвет</span><select id="accent-setting"><option value="purple">Фиолетовый</option><option value="blue">Синий</option><option value="pink">Розовый</option><option value="green">Зелёный</option></select></label></article>
+        <article class="setting-card"><div><h3>Голос</h3><p>Озвучивание ответов Galaxy</p></div><label class="toggle-row"><span>Озвучивать ответы</span><input id="speak-setting" type="checkbox"></label><label class="setting-control"><span>Голос</span><select id="voice-setting"><option value="">Системный голос</option></select></label><label class="setting-control"><span>Язык распознавания</span><select id="recognition-language"><option value="ru-RU">Русский</option><option value="uk-UA">Українська</option><option value="en-US">English</option></select></label><label class="setting-control"><span>Скорость речи</span><input id="voice-rate" type="range" min="0.7" max="1.3" step="0.1" value="1"></label><button class="secondary-btn" id="test-voice" type="button">Проверить голос</button></article>
+        <article class="setting-card"><div><h3>Память</h3><p>Управление сохранёнными данными</p></div><label class="toggle-row"><span>Использовать память в чате</span><input id="memory-setting" type="checkbox" checked></label><button class="secondary-btn" id="open-memory" type="button">Открыть память</button></article>
+        <article class="setting-card"><div><h3>ИИ и подключение</h3><p>Выбор режима и состояние сервера</p></div><div class="setting-info"><span>Режим по умолчанию</span><select id="default-mode"><option value="online">Онлайн</option><option value="offline">Офлайн</option></select></div><div class="setting-info"><span>Сервер</span><strong id="server-info">Проверка…</strong></div><p class="setting-note">Ключи API хранятся на сервере и не должны добавляться в приложение.</p></article>
+      </div>
+    </section>
+
+
+    <div id="file-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="file-modal-title"><div class="modal-card"><div class="modal-head"><div><span class="eyebrow">FILE STUDIO</span><h2 id="file-modal-title">Создать файл</h2></div><button class="icon-btn" id="close-file-modal" aria-label="Закрыть">×</button></div><p class="modal-description">Опиши, что должно быть в файле, и укажи имя с расширением. Galaxy подготовит содержимое и предложит сохранить его.</p><label class="setting-control"><span>Имя файла</span><input id="file-name" maxlength="100" value="result.txt" placeholder="например, script.py"></label><textarea id="file-prompt" rows="5" maxlength="6000" placeholder="Напиши программу на Python, которая…"></textarea><div class="modal-actions"><span id="file-status"></span><button class="primary-btn" id="generate-file" type="button">Создать файл</button></div><p class="setting-note">Поддерживаются текстовые форматы и исходный код. Для бинарных форматов (например, APK, EXE, PSD) понадобится отдельный инструмент сборки или редактор.</p></div></div>
+    <div id="image-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="image-modal-title"><div class="modal-card"><div class="modal-head"><div><span class="eyebrow">IMAGE STUDIO</span><h2 id="image-modal-title">Создать изображение</h2></div><button class="icon-btn" id="close-image-modal" aria-label="Закрыть">×</button></div><p class="modal-description">Опиши изображение, которое хочешь получить. Для генерации нужна подключённая модель изображений на сервере.</p><textarea id="image-prompt" rows="4" maxlength="2000" placeholder="Например: космический город в фиолетовых оттенках, цифровая иллюстрация…"></textarea><div class="modal-actions"><span id="image-status"></span><button class="primary-btn" id="generate-image" type="button">Создать</button></div></div></div>
+  </main>
+</div>
+
+<div id="account-modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card account-card">
+    <button class="icon-btn account-close" id="account-close" aria-label="Закрыть">×</button>
+    <div class="welcome-orb">✦</div><h2>Вход в Galaxy</h2>
+    <p>Войди через Google, чтобы сохранять чаты и синхронизировать их между устройствами.</p>
+    <div id="google-signin"></div>
+    <p class="setting-note">Без входа Galaxy работает в гостевом режиме. Гостевые чаты не сохраняются и исчезают после закрытия приложения.</p>
+    <button class="secondary-btn hidden" id="sign-out">Выйти из аккаунта</button>
+    <div id="account-status" role="status"></div>
+  </div>
+</div>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="config.js?v=0.5.2"></script><script src="app.js?v=0.5.2"></script>
+</body>
+</html>
