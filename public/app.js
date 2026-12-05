@@ -2,14 +2,25 @@ const $ = id => document.getElementById(id);
 const API_BASE = (window.GALAXY_API_BASE_URL || '').replace(/\/$/, '');
 const state = { attachments: [], chats: [], currentChatId: null, recognition: null, voiceReplyPending: false, voiceModeActive: false, voiceModeRecognizer: null, voiceModeSpeaking: false, token: localStorage.getItem('galaxy.authToken') || '', user: null };
 
-function loadState() { state.chats = []; state.currentChatId = null; }
+const LOCAL_CHATS_KEY = 'galaxy.localChats.v1';
+function loadState() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LOCAL_CHATS_KEY) || '{}');
+    state.chats = Array.isArray(saved.chats) ? saved.chats : [];
+    state.currentChatId = saved.currentChatId || state.chats[0]?.id || null;
+    if (!state.chats.some(chat => chat.id === state.currentChatId)) state.currentChatId = state.chats[0]?.id || null;
+  } catch { state.chats = []; state.currentChatId = null; }
+}
 let saveTimer;
 function saveState() {
+  try { localStorage.setItem(LOCAL_CHATS_KEY, JSON.stringify({ chats: state.chats.slice(-100), currentChatId: state.currentChatId })); }
+  catch (error) { console.warn('Galaxy: local chat save failed', error); }
   if (!state.token || !state.currentChatId) return;
+  const chat = currentChat(); if (!chat) return;
+  const snapshot = { id: chat.id, title: chat.title, messages: chat.messages.slice(-300) };
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
-    const chat = currentChat(); if (!chat) return;
-    try { await apiFetch(`${API_BASE}/api/chats/${encodeURIComponent(chat.id)}`, {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:chat.title,messages:chat.messages})}); }
+    try { await apiFetch(`${API_BASE}/api/chats/${encodeURIComponent(snapshot.id)}`, {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:snapshot.title,messages:snapshot.messages})}); }
     catch (error) { console.warn('Galaxy: sync error', error); }
   }, 350);
 }
@@ -127,7 +138,7 @@ window.handleGoogleCredential = async function(response) {
 async function loadAccountChats() {
   const response=await apiFetch(`${API_BASE}/api/chats`); if(!response.ok) throw new Error('Не удалось загрузить историю аккаунта.');
   const data=await response.json(); state.chats=Array.isArray(data.chats)?data.chats:[]; state.currentChatId=state.chats[0]?.id||null;
-  if(!currentChat()) newChat(); renderChat(); renderHistory();
+  if(currentChat()) { renderChat(); renderHistory(); }
 }
 function updateAccountUI() { $('account-button').textContent=state.user?(state.user.name||state.user.email):'Войти'; $('sign-out').classList.toggle('hidden',!state.user); }
 let googleButtonInitialized = false;
@@ -209,13 +220,47 @@ async function initAccount() {
   $('account-close').addEventListener('click',()=>$('account-modal').classList.add('hidden'));
   $('sign-out').addEventListener('click',()=>{state.token='';state.user=null;state.chats=[];state.currentChatId=null;localStorage.removeItem('galaxy.authToken');newChat();updateAccountUI();$('account-modal').classList.add('hidden');});
   if(state.token) {
-    try { const response=await apiFetch(`${API_BASE}/api/auth/me`); if(!response.ok)throw new Error(); state.user=(await response.json()).user; await loadAccountChats(); }
-    catch { state.token='';state.user=null;state.chats=[];state.currentChatId=null;localStorage.removeItem('galaxy.authToken');newChat(); }
+    try {
+      const response=await apiFetch(`${API_BASE}/api/auth/me`);
+      if(!response.ok) throw new Error('Сессия завершена');
+      state.user=(await response.json()).user;
+      await loadAccountChats();
+    } catch (error) {
+      console.warn('Galaxy: account restore failed; keeping local chats', error);
+      state.token=''; state.user=null; localStorage.removeItem('galaxy.authToken');
+      if (!currentChat()) newChat(); else { renderChat(); renderHistory(); }
+    }
   }
+  if (!currentChat()) newChat(); else { renderChat(); renderHistory(); }
   updateAccountUI(); setupGoogleButton();
 }
 function currentChat() { return state.chats.find(c => c.id === state.currentChatId); }
 function makeId() { return `${Date.now()}-${Math.random().toString(16).slice(2)}`; }
+async function generateChatTitle(chatId, userText, assistantText) {
+  const chat = state.chats.find(item => item.id === chatId);
+  if (!chat || chat.title !== 'Новый чат') return;
+  try {
+    const response = await apiFetch(`${API_BASE}/api/chats/title`, {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ userMessage: userText.slice(0, 1600), assistantReply: assistantText.slice(0, 1600) })
+    });
+    if (!response.ok) throw new Error('Title generation unavailable');
+    const data = await response.json();
+    const title = String(data.title || '').trim().replace(/[\r\n]+/g, ' ').slice(0, 48);
+    const target = state.chats.find(item => item.id === chatId);
+    if (title && target && target.title === 'Новый чат') {
+      target.title = title;
+      try { localStorage.setItem(LOCAL_CHATS_KEY, JSON.stringify({ chats: state.chats.slice(-100), currentChatId: state.currentChatId })); } catch {}
+      if (state.token) {
+        apiFetch(`${API_BASE}/api/chats/${encodeURIComponent(target.id)}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ title:target.title, messages:target.messages }) })
+          .catch(error => console.warn('Galaxy: title sync failed', error));
+      }
+      renderHistory();
+      if (state.currentChatId === chatId) $('page-title').textContent = title;
+    }
+  } catch (error) { console.warn('Galaxy: chat title generation failed', error); }
+}
+
 function esc(value) { return String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function markdownToHtml(value) {
   let source = esc(value || '');
@@ -257,7 +302,7 @@ function renderMessage(role, text, images = []) {
 }
 function addToChat(role, text, images = []) {
   const chat = currentChat(); if (!chat) return;
-  chat.messages.push({ role, text, images }); if (chat.title === 'Новый чат' && role === 'user') chat.title = text.slice(0, 42) || 'Новый чат';
+  chat.messages.push({ role, text, images });
   saveState(); renderHistory(); return renderMessage(role, text, images);
 }
 function renderChat() {
@@ -323,6 +368,7 @@ $('chat-form').addEventListener('submit', async event => {
   const speakThisReply = state.voiceReplyPending || localStorage.getItem('galaxy.speak') === 'true';
   state.voiceReplyPending = false;
   if (!currentChat()) newChat();
+  const activeChatId = currentChat().id;
   const attachments = state.attachments.splice(0); updateAttachmentPreview(); input.value = '';
   const attachmentNames = attachments.map(a => a.name).join(', ');
   addToChat('user', `${message}${attachmentNames ? `\n\nФайлы: ${attachmentNames}` : ''}`);
@@ -333,7 +379,9 @@ $('chat-form').addEventListener('submit', async event => {
     pending.querySelector('.bubble-content').innerHTML = markdownToHtml(data.reply || data.error || 'Неизвестная ошибка.');
     const images = (data.images || []).map(item => item.url || (item.b64 ? `data:image/png;base64,${item.b64}` : '')).filter(Boolean);
     images.forEach(src => { const img = document.createElement('img'); img.className='bubble-image'; img.src=src; img.alt='Изображение из ответа'; pending.append(img); });
-    const chat = currentChat(); if (chat) { chat.messages.push({ role:'assistant', text:data.reply || data.error || '', images }); saveState(); }
+    const chat = state.chats.find(item => item.id === activeChatId);
+    if (chat) { chat.messages.push({ role:'assistant', text:data.reply || data.error || '', images }); saveState(); }
+    if (chat && chat.title === 'Новый чат' && data.reply) generateChatTitle(activeChatId, message || attachmentNames || 'Новый разговор', data.reply);
     const pendingSpeak = pending.querySelector('.bubble-actions .icon-action[aria-label="Озвучить ответ"]');
     if (pendingSpeak) pendingSpeak.disabled = false;
     if (speakThisReply && data.reply) {
@@ -683,4 +731,4 @@ $('generate-file').addEventListener('click',async()=>{
 });
 
 async function checkServer(){try{const response=await fetch(`${API_BASE}/api/health`);const data=await response.json();$('connection-label').textContent=data.status==='running'?'Сервер подключён':'Сервер недоступен';$('server-info').textContent=data.status==='running'?'Подключён':'Недоступен';$('server-info').style.color=data.status==='running'?'#a8e0bd':'#e6a0a0';}catch{$('connection-label').textContent='Нет подключения';$('server-info').textContent='Недоступен';$('server-info').style.color='#e6a0a0';}}
-loadState(); if(!currentChat())newChat(); else {renderChat();renderHistory();} applyAppearance(); checkServer(); initAccount();
+loadState(); if(currentChat()) {renderChat();renderHistory();} applyAppearance(); checkServer(); initAccount();
