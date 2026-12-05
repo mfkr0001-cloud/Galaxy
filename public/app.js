@@ -437,6 +437,33 @@ $('file-input').addEventListener('change', async event => {
   updateAttachmentPreview();
 });
 
+
+function startProcessingIndicator(bubble, message, attachments) {
+  const text = String(message || '').toLowerCase();
+  let kind = 'thinking';
+  let stages = ['Обрабатываю запрос', 'Формирую ответ', 'Проверяю результат'];
+  if (attachments?.length) {
+    kind = 'analysis';
+    stages = ['Изучаю вложения', 'Анализирую содержимое', 'Готовлю результат'];
+  } else if (/(создай|сгенерируй|нарисуй|сделай изображени|generate an image|create an image|draw )/.test(text)) {
+    kind = 'image';
+    stages = ['Готовлю описание изображения', 'Создаю изображение', 'Завершаю результат'];
+  } else if (/(найди|поищи|поиск|в интернете|актуальн|последн(ие|их|юю)|ссылк|источник|новост|find online|search the web|look up|latest )/.test(text)) {
+    kind = 'search';
+    stages = ['Ищу информацию в интернете', 'Изучаю найденные источники', 'Сверяю сведения и готовлю ответ'];
+  }
+  const content = bubble.querySelector('.bubble-content');
+  if (!content) return () => {};
+  content.innerHTML = `<div class="processing-status processing-${kind}" role="status" aria-live="polite"><span class="processing-status-dot"></span><span class="processing-status-text">${stages[0]}</span><span class="processing-status-sub">Galaxy работает над запросом</span></div>`;
+  let index = 0;
+  const timer = setInterval(() => {
+    index = (index + 1) % stages.length;
+    const label = content.querySelector('.processing-status-text');
+    if (label) label.textContent = stages[index];
+  }, 1900);
+  return () => clearInterval(timer);
+}
+
 $('chat-form').addEventListener('submit', async event => {
   event.preventDefault(); const input = $('message-input'); const message = input.value.trim();
   if (!message && !state.attachments.length) return;
@@ -446,13 +473,13 @@ $('chat-form').addEventListener('submit', async event => {
   const attachments = state.attachments.splice(0); updateAttachmentPreview(); input.value = '';
   const attachmentNames = attachments.map(a => a.name).join(', ');
   addToChat('user', `${message}${attachmentNames ? `\n\nФайлы: ${attachmentNames}` : ''}`);
-  const pending = renderMessage('assistant','Galaxy думает…'); const button = $('send-button'); button.disabled = true;
+  const pending = renderMessage('assistant','Galaxy думает…'); const stopProcessingIndicator = startProcessingIndicator(pending, message, attachments); const button = $('send-button'); button.disabled = true;
   try {
     const response = await apiFetch(`${API_BASE}/api/chat`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ message: message || 'Проанализируй прикреплённые файлы.', mode:$('mode').value, attachments, useMemory: localStorage.getItem('galaxy.useMemory') !== 'false' }) });
     const data = await response.json();
     refreshChatTitlesFromServer();
     pending.querySelector('.bubble-content').innerHTML = markdownToHtml(data.reply || data.error || 'Неизвестная ошибка.');
-    const images = (data.images || []).map(item => item.url || (item.b64 ? `data:image/png;base64,${item.b64}` : '')).filter(Boolean);
+    const images = (data.images || []).map(item => typeof item === 'string' ? item : (item.url || (item.b64 ? `data:image/png;base64,${item.b64}` : ''))).filter(Boolean);
     images.forEach(src => { const img = document.createElement('img'); img.className='bubble-image'; img.src=src; img.alt='Изображение из ответа'; pending.append(img); });
     const chat = currentChat(); if (chat) { chat.messages.push({ role:'assistant', text:data.reply || data.error || '', images }); saveState(); }
     const pendingSpeak = pending.querySelector('.bubble-actions .icon-action[aria-label="Озвучить ответ"]');
@@ -478,7 +505,7 @@ $('chat-form').addEventListener('submit', async event => {
     if (pendingSpeak) pendingSpeak.disabled = true;
     if (state.voiceModeActive) setVoiceModeStatus('error', 'Не удалось получить ответ. Нажми на круг, чтобы повторить.');
   }
-  finally { button.disabled = false; $('messages').scrollTop = $('messages').scrollHeight; }
+  finally { stopProcessingIndicator(); button.disabled = false; $('messages').scrollTop = $('messages').scrollHeight; }
 });
 $('message-input').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); $('chat-form').requestSubmit(); } });
 

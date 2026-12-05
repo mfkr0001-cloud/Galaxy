@@ -41,3 +41,13 @@ body.light{color-scheme:light;--bg:#f5f2fa;--panel:#fff;--panel2:#f1ebfa;--line:
 /* Chat history actions */
 .history-heading-row{display:flex;align-items:center;justify-content:space-between;margin:20px 3px 4px 0}.history-heading-row .history-heading{margin:0 0 0 7px}.history-clear{width:26px;height:26px;border:1px solid transparent;border-radius:7px;background:transparent;color:#93869f;font-size:17px;line-height:1}.history-clear:hover:not(:disabled){background:#30203d;color:#fff;border-color:var(--line)}.history-clear:disabled{opacity:.3;cursor:default}.history-row{position:relative;display:flex;align-items:center;gap:3px;min-width:0}.history-row .history-item{flex:1;min-width:0;width:0}.history-item span{min-width:0;flex:1}.history-more{flex:0 0 29px;width:29px;height:30px;border:0;border-radius:7px;background:transparent;color:#a99db8;font-size:21px;line-height:1;opacity:0;transition:opacity .12s,background .12s}.history-row:hover .history-more,.history-row:focus-within .history-more{opacity:1}.history-more:hover{background:#30203d;color:#fff}.history-menu{position:absolute;z-index:30;right:2px;top:calc(100% - 1px);min-width:145px;padding:5px;background:#21192e;border:1px solid #49365e;border-radius:10px;box-shadow:0 12px 30px #0008;display:flex;flex-direction:column;gap:2px}.history-menu button{border:0;border-radius:7px;background:transparent;color:#e4d9ef;text-align:left;padding:8px 10px;font-size:12px}.history-menu button:hover{background:#352548}.history-menu button.danger{color:#ffaaa9}.history-menu button.danger:hover{background:#48252b}
 @media(max-width:760px){.history-more{opacity:1}.history-heading-row{margin-top:20px}}
+
+
+/* Galaxy live task indicator */
+.processing-status{display:flex;flex-direction:column;align-items:flex-start;gap:5px;min-height:42px;padding:5px 0 7px;position:relative}
+.processing-status-text{font-weight:650;letter-spacing:.1px;background:linear-gradient(90deg,#a98aff 0%,#fff 35%,#b99aff 55%,#a98aff 100%);background-size:220% auto;background-clip:text;-webkit-background-clip:text;color:transparent;animation:galaxyStatusShimmer 2.1s linear infinite}
+.processing-status-sub{font-size:11px;color:var(--muted);opacity:.85}
+.processing-status-dot{position:absolute;left:-13px;top:12px;width:6px;height:6px;border-radius:50%;background:var(--purple2);box-shadow:0 0 12px var(--purple);animation:galaxyStatusPulse 1.2s ease-in-out infinite}
+@keyframes galaxyStatusShimmer{to{background-position:220% center}}
+@keyframes galaxyStatusPulse{0%,100%{opacity:.45;transform:scale(.8)}50%{opacity:1;transform:scale(1.2)}}
+@media(prefers-reduced-motion:reduce){.processing-status-text,.processing-status-dot{animation:none}}
