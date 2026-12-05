@@ -191,12 +191,37 @@ async function executeChatAssistantTool(userId, toolName, rawArgs) {
   return { error: "Этот инструмент недоступен." };
 }
 
+function getAIConfig({ vision = false } = {}) {
+  const provider = String(process.env.AI_PROVIDER || "openrouter").trim().toLowerCase();
+  if (provider === "groq") {
+    return {
+      provider,
+      apiKey: process.env.GROQ_API_KEY,
+      baseUrl: "https://api.groq.com/openai/v1",
+      model: vision
+        ? (process.env.GROQ_VISION_MODEL || process.env.GROQ_MODEL || "llama-3.3-70b-versatile")
+        : (process.env.GROQ_MODEL || "llama-3.3-70b-versatile")
+    };
+  }
+  if (provider !== "openrouter") {
+    throw new Error(`Unsupported AI_PROVIDER: ${provider}. Use openrouter or groq.`);
+  }
+  return {
+    provider,
+    apiKey: process.env.AI_API_KEY,
+    baseUrl: (process.env.AI_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/$/, ""),
+    model: (vision && process.env.AI_VISION_MODEL) || process.env.AI_MODEL || "openrouter/free"
+  };
+}
+
 async function onlineReply(message, memories, attachments = [], useMemory = true, userId = null) {
-  const apiKey = process.env.AI_API_KEY;
-  const baseUrl = (process.env.AI_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/$/, "");
   const hasImages = attachments.some(file => file && String(file.type || "").startsWith("image/"));
-  const model = (hasImages && process.env.AI_VISION_MODEL) || process.env.AI_MODEL || "openrouter/free";
+  const ai = getAIConfig({ vision: hasImages });
+  const { apiKey, baseUrl, model, provider } = ai;
   if (!apiKey) return null;
+  if (hasImages && provider === "groq" && !process.env.GROQ_VISION_MODEL) {
+    throw new Error("Для анализа изображений через Groq задай GROQ_VISION_MODEL в Render.");
+  }
 
   const memoryText = useMemory && memories.length
     ? memories.map(m => `- [${m.category}] ${m.content}`).join("\n")
@@ -272,10 +297,11 @@ async function onlineReply(message, memories, attachments = [], useMemory = true
 - Если пользователь не вошёл в аккаунт, объясни, что доступ к истории требует входа через Google.
 
 ПОИСК И СОЗДАНИЕ ИЗОБРАЖЕНИЙ:
-- Если пользователь просит найти информацию в интернете, проверить актуальные сведения, найти сайты/источники/ссылки или узнать последние новости — используй openrouter:web_search. Не утверждай, что искал, если инструмент не был вызван или не вернул результаты.
+${provider === "openrouter" ? `- Если пользователь просит найти информацию в интернете, проверить актуальные сведения, найти сайты/источники/ссылки или узнать последние новости — используй openrouter:web_search. Не утверждай, что искал, если инструмент не был вызван или не вернул результаты.
 - При ответе на основе поиска добавляй прямые Markdown-ссылки на источники, если они предоставлены инструментом.
 - Если пользователь просит создать, нарисовать или сгенерировать новое изображение — используй openrouter:image_generation. Не заменяй генерацию текстовым описанием.
-- Если инструмент недоступен или завершился ошибкой, честно сообщи об этом. Не выдумывай результаты, ссылки или созданные изображения.
+- Если инструмент недоступен или завершился ошибкой, честно сообщи об этом. Не выдумывай результаты, ссылки или созданные изображения.` : `- Сейчас подключён Groq. Не утверждай, что выполнил живой веб-поиск или сгенерировал изображение: эти инструменты в текущей конфигурации недоступны.
+- Если пользователь просит актуальный веб-поиск или генерацию изображения, честно сообщи, что для этого нужно переключить AI_PROVIDER на openrouter.`}
 - При анализе вложенных изображений используй визуальное содержимое вложения, а не веб-поиск, если пользователь не просит искать дополнительно.
 
 Сохранённая память пользователя:
@@ -287,19 +313,20 @@ ${memoryText}`;
   ];
   const canManageChats = Boolean(userId && pool);
   for (let step = 0; step < 4; step++) {
-    const serverTools = [
+    const providerTools = provider === "openrouter" ? [
       { type: "openrouter:web_search", parameters: { max_results: 5, max_total_results: 10 } },
       { type: "openrouter:image_generation", parameters: {
         ...(process.env.AI_IMAGE_MODEL ? { model: process.env.AI_IMAGE_MODEL } : {}),
         quality: "medium",
         output_format: "png"
       } }
-    ];
-    const payload = {
-      model, messages, temperature: 0.7,
-      tools: canManageChats ? [...serverTools, ...chatTools] : serverTools,
-      tool_choice: "auto"
-    };
+    ] : [];
+    const availableTools = [...providerTools, ...(canManageChats ? chatTools : [])];
+    const payload = { model, messages, temperature: 0.7 };
+    if (availableTools.length) {
+      payload.tools = availableTools;
+      payload.tool_choice = "auto";
+    }
     const response = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
@@ -422,10 +449,8 @@ app.post("/api/chats/title", async (req, res) => {
   const userMessage = String(req.body.userMessage || "").trim().slice(0, 1600);
   const assistantReply = String(req.body.assistantReply || "").trim().slice(0, 1600);
   if (!userMessage) return res.status(400).json({ error: "Нет текста для названия чата." });
-  const apiKey = process.env.AI_API_KEY;
-  if (!apiKey) return res.status(503).json({ error: "AI_API_KEY не настроен." });
-  const baseUrl = (process.env.AI_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/$/, "");
-  const model = process.env.AI_MODEL || "openrouter/free";
+  const { apiKey, baseUrl, model } = getAIConfig();
+  if (!apiKey) return res.status(503).json({ error: "Не настроен API-ключ выбранного AI-провайдера." });
   try {
     const response = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
@@ -471,12 +496,15 @@ app.delete("/api/chats/:id", requireUser, async (req,res) => {
 });
 
 app.get("/api/health", (_req, res) => {
+  let ai;
+  try { ai = getAIConfig(); } catch { ai = { provider: "invalid", apiKey: null }; }
   res.json({
     service: "Galaxy AI server",
     status: "running",
     database: pool ? "postgresql" : "temporary-memory",
-    onlineAIConfigured: Boolean(process.env.AI_API_KEY),
-    imageGenerationConfigured: Boolean(process.env.AI_API_KEY && process.env.AI_IMAGE_MODEL)
+    aiProvider: ai.provider,
+    onlineAIConfigured: Boolean(ai.apiKey),
+    imageGenerationConfigured: ai.provider === "openrouter" && Boolean(ai.apiKey && process.env.AI_IMAGE_MODEL)
   });
 });
 
@@ -521,7 +549,7 @@ app.post("/api/chat", async (req, res) => {
     }
     const result = await onlineReply(message, memories, attachments, useMemory, req.user?.sub || null);
     if (result === null) {
-      return res.json({ reply: "Онлайн-модель ещё не подключена. Проверь AI_API_KEY в переменных окружения сервера.", mode: "offline-fallback", images: [] });
+      return res.json({ reply: "Онлайн-модель ещё не подключена. Проверь API-ключ выбранного провайдера в переменных окружения сервера.", mode: "offline-fallback", images: [] });
     }
     const normalized = typeof result === "string" ? { reply: result, images: [] } : result;
     res.json({ ...normalized, mode: "online" });
@@ -546,10 +574,8 @@ app.post("/api/files/generate", async (req, res) => {
   if (binaryExtensions.has(requestedExtension)) {
     return res.status(422).json({ error: `Формат .${requestedExtension} является бинарным. Для него нужен отдельный генератор или инструмент сборки; текстовый ИИ не должен выдавать обычный текст за готовый бинарный файл.` });
   }
-  const apiKey = process.env.AI_API_KEY;
-  if (!apiKey) return res.status(503).json({ error: "На сервере не настроен AI_API_KEY." });
-  const baseUrl = (process.env.AI_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/$/, "");
-  const model = process.env.AI_MODEL || "openrouter/free";
+  const { apiKey, baseUrl, model } = getAIConfig();
+  if (!apiKey) return res.status(503).json({ error: "Не настроен API-ключ выбранного AI-провайдера." });
   try {
     const response = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
@@ -591,10 +617,12 @@ app.post("/api/images/generate", async (req, res) => {
   const prompt = String(req.body.prompt || "").trim();
   if (!prompt) return res.status(400).json({ error: "Опиши изображение." });
   if (prompt.length > 2000) return res.status(400).json({ error: "Описание слишком длинное (максимум 2000 символов)." });
-  const apiKey = process.env.AI_API_KEY;
+  const ai = getAIConfig();
+  const apiKey = ai.apiKey;
   const model = process.env.AI_IMAGE_MODEL;
-  const baseUrl = (process.env.AI_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/$/, "");
-  if (!apiKey) return res.status(503).json({ error: "На сервере не настроен AI_API_KEY." });
+  const baseUrl = ai.baseUrl;
+  if (ai.provider !== "openrouter") return res.status(503).json({ error: "Генерация изображений сейчас доступна только при AI_PROVIDER=openrouter." });
+  if (!apiKey) return res.status(503).json({ error: "Не настроен API-ключ OpenRouter (AI_API_KEY)." });
   if (!model) return res.status(503).json({ error: "Генерация изображений ещё не настроена. Добавь AI_IMAGE_MODEL в Render Environment — модель должна поддерживать генерацию изображений через OpenRouter." });
   try {
     const response = await fetch(`${baseUrl}/chat/completions`, {
