@@ -20,49 +20,76 @@ function apiFetch(url, options = {}) {
 }
 const isAndroidApp = () => Boolean(window.Capacitor?.isNativePlatform?.() && window.Capacitor?.getPlatform?.() === 'android');
 const nativePlugins = () => window.Capacitor?.Plugins || {};
+let mobileAuthListenerReady = false;
+let mobileAuthLastUrl = '';
+
+function getAndroidAppPlugin() { return nativePlugins().App || null; }
+function getAndroidBrowserPlugin() { return nativePlugins().Browser || null; }
 
 async function startAndroidGoogleLogin() {
   const status = $('account-status');
   try {
+    const App = getAndroidAppPlugin();
+    const Browser = getAndroidBrowserPlugin();
+    if (!App?.addListener || !Browser?.open) {
+      throw new Error('Не удалось подключить Android-плагины App/Browser. Нужна новая APK-сборка.');
+    }
+    if (!mobileAuthListenerReady) initAndroidDeepLinks();
     const stateValue = (window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`);
     localStorage.setItem('galaxy.mobileAuthState', stateValue);
     const loginUrl = new URL('/', 'https://galaxy-ai-q09e.onrender.com');
     loginUrl.searchParams.set('galaxy_mobile', '1');
     loginUrl.searchParams.set('state', stateValue);
-    const Browser = nativePlugins().Browser;
-    if (!Browser?.open) throw new Error('Не найден Android Browser plugin. Пересобери APK после обновления зависимостей.');
+    status.textContent = 'Открываю безопасный вход Google…';
     await Browser.open({ url: loginUrl.toString() });
-    status.textContent = 'Открылся браузер. Заверши вход Google и вернись в Galaxy.';
-  } catch (error) { status.textContent = error.message; }
+    status.textContent = 'Войди в Google. Если Galaxy не откроется автоматически, нажми «Вернуться в Galaxy» на странице после входа.';
+  } catch (error) { status.textContent = error?.message || 'Не удалось открыть Google-вход.'; }
 }
 
 async function finishAndroidGoogleLogin(urlString) {
+  if (!urlString || urlString === mobileAuthLastUrl) return;
+  let url;
+  try { url = new URL(urlString); } catch { return; }
+  if (url.protocol !== 'galaxy:' || url.hostname !== 'auth') return;
+  mobileAuthLastUrl = urlString;
   try {
-    const url = new URL(urlString);
-    if (url.protocol !== 'galaxy:' || url.hostname !== 'auth') return;
     const code = url.searchParams.get('code') || '';
     const returnedState = url.searchParams.get('state') || '';
     const expectedState = localStorage.getItem('galaxy.mobileAuthState') || '';
-    if (!code || !expectedState || returnedState !== expectedState) throw new Error('Не удалось проверить возврат после входа. Повтори попытку.');
+    if (!code || !expectedState || returnedState !== expectedState) throw new Error('Возврат из Google не прошёл проверку. Попробуй войти ещё раз.');
     const response = await fetch(`${API_BASE}/api/auth/mobile-code/exchange`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code, state: returnedState })
     });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'Не удалось завершить вход.');
+    if (!response.ok) throw new Error(data.error || 'Не удалось завершить вход в Galaxy.');
     localStorage.removeItem('galaxy.mobileAuthState');
     state.token = data.token; state.user = data.user;
     localStorage.setItem('galaxy.authToken', state.token);
     await loadAccountChats(); updateAccountUI(); $('account-modal').classList.add('hidden');
-    try { await nativePlugins().Browser?.close?.(); } catch {}
-  } catch (error) { $('account-status').textContent = error.message; }
+    $('account-status').textContent = 'Вход выполнен.';
+    try { await getAndroidBrowserPlugin()?.close?.(); } catch {}
+  } catch (error) {
+    mobileAuthLastUrl = '';
+    $('account-status').textContent = error?.message || 'Не удалось завершить вход.';
+  }
 }
 
 function initAndroidDeepLinks() {
-  const App = nativePlugins().App;
-  if (!isAndroidApp() || !App) return;
-  App.addListener('appUrlOpen', event => finishAndroidGoogleLogin(event.url));
-  App.getLaunchUrl?.().then(result => { if (result?.url) finishAndroidGoogleLogin(result.url); }).catch(() => {});
+  if (!isAndroidApp() || mobileAuthListenerReady) return;
+  const App = getAndroidAppPlugin();
+  if (!App?.addListener) return;
+  mobileAuthListenerReady = true;
+  App.addListener('appUrlOpen', event => { if (event?.url) finishAndroidGoogleLogin(event.url); });
+  if (typeof App.getLaunchUrl === 'function') {
+    App.getLaunchUrl().then(result => { if (result?.url) finishAndroidGoogleLogin(result.url); })
+      .catch(error => console.warn('Galaxy: getLaunchUrl failed:', error));
+  }
+  App.addListener('appStateChange', async ({ isActive }) => {
+    if (!isActive || typeof App.getLaunchUrl !== 'function') return;
+    try { const result = await App.getLaunchUrl(); if (result?.url) finishAndroidGoogleLogin(result.url); }
+    catch (error) { console.warn('Galaxy: could not check Android launch URL:', error); }
+  });
 }
 
 window.handleGoogleCredential = async function(response) {
@@ -79,7 +106,18 @@ window.handleGoogleCredential = async function(response) {
       });
       const handoffData = await handoff.json();
       if (!handoff.ok) throw new Error(handoffData.error || 'Не удалось вернуть вход в приложение.');
-      window.location.href = `galaxy://auth?code=${encodeURIComponent(handoffData.code)}&state=${encodeURIComponent(mobileState)}`;
+      const returnUrl = `galaxy://auth?code=${encodeURIComponent(handoffData.code)}&state=${encodeURIComponent(mobileState)}`;
+      // Android browsers may block an automatic custom-scheme redirect; keep a visible tap target.
+      document.body.innerHTML = `
+        <main style="min-height:100vh;display:grid;place-items:center;padding:24px;background:#111018;color:#fff;font-family:system-ui;text-align:center">
+          <section style="max-width:420px">
+            <h2>Google-вход выполнен</h2>
+            <p>Вернись в приложение Galaxy, чтобы завершить вход.</p>
+            <a id="galaxy-return-link" href="${returnUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" style="display:inline-block;padding:14px 22px;border-radius:14px;background:#8b5cf6;color:white;text-decoration:none;font-weight:700">Вернуться в Galaxy</a>
+            <p style="opacity:.7;font-size:13px;margin-top:18px">Если приложение не открылось автоматически, нажми кнопку выше.</p>
+          </section>
+        </main>`;
+      setTimeout(() => { window.location.href = returnUrl; }, 350);
       return;
     }
     state.token=data.token; state.user=data.user; localStorage.setItem('galaxy.authToken',state.token);
