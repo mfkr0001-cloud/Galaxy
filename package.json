@@ -20,7 +20,9 @@
     "pdf-parse": "^1.1.1",
     "mammoth": "^1.9.1",
     "@capacitor/core": "^6.2.1",
-    "google-auth-library": "^9.15.1"
+    "google-auth-library": "^9.15.1",
+    "@capacitor/app": "^6.0.2",
+    "@capacitor/browser": "^6.0.3"
   },
   "devDependencies": {
     "@capacitor/cli": "^6.2.1",
