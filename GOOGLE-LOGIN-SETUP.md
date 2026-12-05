@@ -38,3 +38,9 @@ Client ID не является секретом. Никогда не встав
 - Выход удаляет токен из этого клиента; серверный отзыв уже выданных токенов и полноценное удаление аккаунта/всех данных пока не реализованы.
 - Google GIS popup работает в обычном браузере. Встроенные WebView/некоторые Android WebView могут ограничивать Google popup; если так произойдёт, понадобится отдельный Android OAuth flow с redirect/deep link.
 - Вход и синхронизация требуют интернета.
+
+
+## Android APK login (system browser)
+The Android APK must use the system browser for Google login; Google Identity Services popup inside an embedded WebView can fail with `origin_mismatch`. The APK build now registers the `galaxy://auth` deep link and uses a short-lived, one-time server handoff code to return the session to the app. The hosted web login continues to use the normal Google button.
+
+After applying the patch, push the files to `main`, wait for the Render deploy (because `server.js` adds the one-time handoff endpoints), then wait for the Android workflow and install the newly built APK. Do not install an older APK.
