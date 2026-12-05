@@ -28,6 +28,14 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.json({ limit: "15mb" }));
+
+// The Google OAuth Client ID is public browser configuration. Serve it from
+// the server environment so the hosted web app does not need a hard-coded ID.
+app.get("/api/config", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ googleClientId: process.env.GOOGLE_CLIENT_ID || "" });
+});
+
 app.use(express.static(path.join(__dirname, "public")));
 
 
