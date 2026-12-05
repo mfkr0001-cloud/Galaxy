@@ -21,6 +21,7 @@ function apiFetch(url, options = {}) {
 const isAndroidApp = () => Boolean(window.Capacitor?.isNativePlatform?.() && window.Capacitor?.getPlatform?.() === 'android');
 const nativePlugins = () => window.Capacitor?.Plugins || {};
 let mobileAuthListenerReady = false;
+let nativeVoicesCache = [];
 let mobileAuthLastUrl = '';
 
 function getAndroidAppPlugin() { return nativePlugins().App || null; }
@@ -437,33 +438,6 @@ $('file-input').addEventListener('change', async event => {
   updateAttachmentPreview();
 });
 
-
-function startProcessingIndicator(bubble, message, attachments) {
-  const text = String(message || '').toLowerCase();
-  let kind = 'thinking';
-  let stages = ['Обрабатываю запрос', 'Формирую ответ', 'Проверяю результат'];
-  if (attachments?.length) {
-    kind = 'analysis';
-    stages = ['Изучаю вложения', 'Анализирую содержимое', 'Готовлю результат'];
-  } else if (/(создай|сгенерируй|нарисуй|сделай изображени|generate an image|create an image|draw )/.test(text)) {
-    kind = 'image';
-    stages = ['Готовлю описание изображения', 'Создаю изображение', 'Завершаю результат'];
-  } else if (/(найди|поищи|поиск|в интернете|актуальн|последн(ие|их|юю)|ссылк|источник|новост|find online|search the web|look up|latest )/.test(text)) {
-    kind = 'search';
-    stages = ['Ищу информацию в интернете', 'Изучаю найденные источники', 'Сверяю сведения и готовлю ответ'];
-  }
-  const content = bubble.querySelector('.bubble-content');
-  if (!content) return () => {};
-  content.innerHTML = `<div class="processing-status processing-${kind}" role="status" aria-live="polite"><span class="processing-status-dot"></span><span class="processing-status-text">${stages[0]}</span><span class="processing-status-sub">Galaxy работает над запросом</span></div>`;
-  let index = 0;
-  const timer = setInterval(() => {
-    index = (index + 1) % stages.length;
-    const label = content.querySelector('.processing-status-text');
-    if (label) label.textContent = stages[index];
-  }, 1900);
-  return () => clearInterval(timer);
-}
-
 $('chat-form').addEventListener('submit', async event => {
   event.preventDefault(); const input = $('message-input'); const message = input.value.trim();
   if (!message && !state.attachments.length) return;
@@ -473,13 +447,13 @@ $('chat-form').addEventListener('submit', async event => {
   const attachments = state.attachments.splice(0); updateAttachmentPreview(); input.value = '';
   const attachmentNames = attachments.map(a => a.name).join(', ');
   addToChat('user', `${message}${attachmentNames ? `\n\nФайлы: ${attachmentNames}` : ''}`);
-  const pending = renderMessage('assistant','Galaxy думает…'); const stopProcessingIndicator = startProcessingIndicator(pending, message, attachments); const button = $('send-button'); button.disabled = true;
+  const pending = renderMessage('assistant','Galaxy думает…'); const button = $('send-button'); button.disabled = true;
   try {
     const response = await apiFetch(`${API_BASE}/api/chat`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ message: message || 'Проанализируй прикреплённые файлы.', mode:$('mode').value, attachments, useMemory: localStorage.getItem('galaxy.useMemory') !== 'false' }) });
     const data = await response.json();
     refreshChatTitlesFromServer();
     pending.querySelector('.bubble-content').innerHTML = markdownToHtml(data.reply || data.error || 'Неизвестная ошибка.');
-    const images = (data.images || []).map(item => typeof item === 'string' ? item : (item.url || (item.b64 ? `data:image/png;base64,${item.b64}` : ''))).filter(Boolean);
+    const images = (data.images || []).map(item => item.url || (item.b64 ? `data:image/png;base64,${item.b64}` : '')).filter(Boolean);
     images.forEach(src => { const img = document.createElement('img'); img.className='bubble-image'; img.src=src; img.alt='Изображение из ответа'; pending.append(img); });
     const chat = currentChat(); if (chat) { chat.messages.push({ role:'assistant', text:data.reply || data.error || '', images }); saveState(); }
     const pendingSpeak = pending.querySelector('.bubble-actions .icon-action[aria-label="Озвучить ответ"]');
@@ -505,7 +479,7 @@ $('chat-form').addEventListener('submit', async event => {
     if (pendingSpeak) pendingSpeak.disabled = true;
     if (state.voiceModeActive) setVoiceModeStatus('error', 'Не удалось получить ответ. Нажми на круг, чтобы повторить.');
   }
-  finally { stopProcessingIndicator(); button.disabled = false; $('messages').scrollTop = $('messages').scrollHeight; }
+  finally { button.disabled = false; $('messages').scrollTop = $('messages').scrollHeight; }
 });
 $('message-input').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); $('chat-form').requestSubmit(); } });
 
@@ -557,6 +531,7 @@ async function loadNativeVoiceOptions() {
   try {
     const result = await tts.getSupportedVoices();
     const voices = Array.isArray(result?.voices) ? result.voices : [];
+    nativeVoicesCache = voices;
     const select = $('voice-setting');
     const saved = localStorage.getItem('galaxy.nativeVoice') || '';
     select.innerHTML = '<option value="">Системный голос</option>';
@@ -572,11 +547,56 @@ async function loadNativeVoiceOptions() {
   }
 }
 
+async function ensureNativeVoices() {
+  if (nativeVoicesCache.length) return nativeVoicesCache;
+  const tts = nativePlugins().TextToSpeech;
+  if (!tts?.getSupportedVoices) return nativeVoicesCache;
+  try {
+    const result = await tts.getSupportedVoices();
+    nativeVoicesCache = Array.isArray(result?.voices) ? result.voices : [];
+  } catch (error) {
+    console.warn('Galaxy: cannot load voices before speech:', error);
+  }
+  return nativeVoicesCache;
+}
+
 function applyAppearance(){ document.body.classList.toggle('light',localStorage.getItem('galaxy.theme')==='light'); document.body.classList.remove('accent-blue','accent-pink','accent-green'); const accent=localStorage.getItem('galaxy.accent'); if(accent&&accent!=='purple')document.body.classList.add(`accent-${accent}`); }
 $('theme-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.theme',e.target.value);applyAppearance();}); $('accent-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.accent',e.target.value);applyAppearance();}); $('speak-setting').addEventListener('change',e=>localStorage.setItem('galaxy.speak',String(e.target.checked))); $('memory-setting').addEventListener('change',e=>localStorage.setItem('galaxy.useMemory',String(e.target.checked))); $('default-mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('mode').value=e.target.value;}); $('mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('default-mode').value=e.target.value;}); $('voice-setting').addEventListener('change',e=>{if(isAndroidApp())localStorage.setItem('galaxy.nativeVoice',e.target.value);else localStorage.setItem('galaxy.voice',e.target.value);}); $('recognition-language').addEventListener('change',e=>localStorage.setItem('galaxy.recognitionLanguage',e.target.value)); $('voice-rate').addEventListener('input',e=>localStorage.setItem('galaxy.voiceRate',e.target.value));
 
 function speechPlainText(text) {
-  return String(text || '').replace(/```[\s\S]*?```/g, ' Блок кода. ').replace(/`([^`]+)`/g, '$1').replace(/!\[[^\]]*\]\([^)]+\)/g, ' Изображение. ').replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1').replace(/https?:\/\/\S+/g, ' ссылка ').replace(/[#>*_~]/g, '').replace(/\s+/g, ' ').trim();
+  let value = String(text || '')
+    .replace(/```[\s\S]*?```/g, ' Блок кода. ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, ' Изображение. ')
+    .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, ' ссылка ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/&amp;/gi, ' и ')
+    .replace(/&lt;/gi, ' меньше ')
+    .replace(/&gt;/gi, ' больше ')
+    .replace(/\r/g, '')
+    .split('\n')
+    .map(line => line
+      .replace(/^\s{0,3}#{1,6}\s*/, '')
+      .replace(/^\s*(?:(?:\d{1,2}[.)])|[-*•])\s+/, '')
+      .replace(/^\s*>+\s*/, '')
+      .replace(/^\s*[-_*]{3,}\s*$/, ''))
+    .join(' ')
+    .replace(/(?<=\d)\s*\/\s*(?=\d)/g, ', ')
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ' ')
+    .replace(/[#>*_~]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return value;
+}
+
+function detectSpeechLanguage(text, preferred = 'ru-RU') {
+  const sample = String(text || '');
+  if (/[ґєії]/i.test(sample)) return 'uk-UA';
+  if (/[а-яё]/i.test(sample)) return 'ru-RU';
+  if (/[a-z]/i.test(sample)) return 'en-US';
+  return preferred || 'ru-RU';
 }
 
 async function stopSpeech() {
@@ -591,16 +611,32 @@ async function stopSpeech() {
 async function speakText(text) {
   const clean = speechPlainText(text);
   if (!clean) return;
-  const lang = localStorage.getItem('galaxy.recognitionLanguage') || 'ru-RU';
+  const preferredLang = localStorage.getItem('galaxy.recognitionLanguage') || 'ru-RU';
+  const lang = detectSpeechLanguage(clean, preferredLang);
   const rate = Math.max(0.7, Math.min(1.3, Number(localStorage.getItem('galaxy.voiceRate') || 1)));
 
   const nativeTts = isAndroidApp() ? nativePlugins().TextToSpeech : null;
   if (nativeTts?.speak) {
     try {
       await nativeTts.stop?.();
-      const options = { text: clean, lang, rate, pitch: 1, volume: 1 };
+      await ensureNativeVoices();
+      const options = { text: clean, lang, rate, pitch: 1, volume: 1, queueStrategy: 0 };
       const selectedVoice = localStorage.getItem('galaxy.nativeVoice') || '';
-      if (selectedVoice !== '' && Number.isInteger(Number(selectedVoice))) options.voice = Number(selectedVoice);
+      const selectedIndex = selectedVoice !== '' ? Number(selectedVoice) : -1;
+      const selected = Number.isInteger(selectedIndex) && selectedIndex >= 0 ? nativeVoicesCache[selectedIndex] : null;
+      const languageMatches = voice => voice?.lang && voice.lang.toLowerCase().split('-')[0] === lang.toLowerCase().split('-')[0];
+      if (selected && languageMatches(selected)) {
+        options.voice = selectedIndex;
+        options.lang = selected.lang;
+      } else {
+        // A voice in another language often reads Russian text as transliteration.
+        // Prefer a matching installed voice; otherwise let Android choose its default.
+        const matchingIndex = nativeVoicesCache.findIndex(languageMatches);
+        if (matchingIndex >= 0) {
+          options.voice = matchingIndex;
+          options.lang = nativeVoicesCache[matchingIndex].lang;
+        }
+      }
       await nativeTts.speak(options);
       return;
     } catch (error) {
