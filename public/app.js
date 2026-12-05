@@ -276,7 +276,7 @@ function renderMessage(role, text, images = []) {
     catch { const area = document.createElement('textarea'); area.value = text || ''; document.body.append(area); area.select(); document.execCommand('copy'); area.remove(); }
   });
   actions.append(copy);
-  if (role === 'assistant' && text) { const speak = document.createElement('button'); speak.type = 'button'; speak.className = 'icon-action'; speak.title = 'Озвучить ответ'; speak.setAttribute('aria-label', 'Озвучить ответ'); speak.innerHTML = iconSvg('speaker'); speak.disabled = text === 'Galaxy думает…'; speak.addEventListener('click', () => { const currentText = content.innerText || content.textContent || ''; if (currentText.trim() && currentText.trim() !== 'Galaxy думает…') speakText(currentText); }); actions.append(speak); }
+  if (role === 'assistant' && text) { const speak = document.createElement('button'); speak.type = 'button'; speak.className = 'icon-action'; speak.title = 'Озвучить ответ'; speak.setAttribute('aria-label', 'Озвучить ответ'); speak.innerHTML = iconSvg('speaker'); speak.disabled = text === 'Galaxy думает…'; speak.addEventListener('click', async () => { const messageText = String(text || '').trim(); if (!messageText || messageText === 'Galaxy думает…') return; try { await speakText(messageText); } catch (error) { console.warn('Galaxy: message speech failed:', error); } }); actions.append(speak); }
   bubble.append(actions); messages.append(bubble); messages.scrollTop = messages.scrollHeight; return bubble;
 }
 function addToChat(role, text, images = []) {
