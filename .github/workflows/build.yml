@@ -10,6 +10,7 @@ on:
       - "package.json"
       - "capacitor.config.json"
       - "server.js"
+      - "scripts/**"
       - ".github/workflows/build.yml"
 
 permissions:
@@ -58,6 +59,8 @@ jobs:
         run: npm install
       - name: Generate Android project
         run: npx cap add android
+      - name: Configure Android deep link
+        run: node scripts/configure-android-deeplink.cjs
       - name: Sync web app
         run: npx cap sync android
       - name: Build debug APK
