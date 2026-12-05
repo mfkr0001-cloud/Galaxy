@@ -6,6 +6,8 @@ const mammoth = require("mammoth");
 const crypto = require("crypto");
 const { OAuth2Client } = require("google-auth-library");
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+// Short-lived, single-use handoff codes for returning from the system browser to Android.
+const mobileAuthCodes = new Map();
 
 const app = express();
 const PORT = process.env.PORT || 10000;
@@ -213,6 +215,34 @@ app.post("/api/auth/google", async (req, res) => {
     res.status(401).json({ error: "Не удалось подтвердить вход через Google. Проверь OAuth Client ID." });
   }
 });
+// Exchange the authenticated browser session for a short-lived one-time Android handoff code.
+app.post("/api/auth/mobile-code", requireUser, (req, res) => {
+  const state = String(req.body.state || "");
+  if (!/^[a-f0-9-]{20,100}$/i.test(state)) return res.status(400).json({ error: "Некорректное состояние входа." });
+  const code = crypto.randomBytes(32).toString("hex");
+  mobileAuthCodes.set(code, {
+    token: req.headers.authorization.slice(7),
+    user: { email: req.user.email, name: req.user.name, picture: req.user.picture },
+    state, expiresAt: Date.now() + 2 * 60 * 1000
+  });
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ code });
+});
+
+// Consume a handoff code exactly once; it expires after two minutes.
+app.post("/api/auth/mobile-code/exchange", (req, res) => {
+  const code = String(req.body.code || "");
+  const state = String(req.body.state || "");
+  const entry = mobileAuthCodes.get(code);
+  if (!entry || entry.expiresAt < Date.now() || entry.state !== state) {
+    if (entry) mobileAuthCodes.delete(code);
+    return res.status(401).json({ error: "Ссылка входа недействительна или устарела. Повтори вход." });
+  }
+  mobileAuthCodes.delete(code);
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ token: entry.token, user: entry.user });
+});
+
 app.get("/api/auth/me", requireUser, (req,res) => {
   res.json({ user: { email:req.user.email, name:req.user.name, picture:req.user.picture } });
 });
