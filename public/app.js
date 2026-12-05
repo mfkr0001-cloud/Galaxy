@@ -524,7 +524,33 @@ function applyAppearance(){ document.body.classList.toggle('light',localStorage.
 $('theme-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.theme',e.target.value);applyAppearance();}); $('accent-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.accent',e.target.value);applyAppearance();}); $('speak-setting').addEventListener('change',e=>localStorage.setItem('galaxy.speak',String(e.target.checked))); $('memory-setting').addEventListener('change',e=>localStorage.setItem('galaxy.useMemory',String(e.target.checked))); $('default-mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('mode').value=e.target.value;}); $('mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('default-mode').value=e.target.value;}); $('voice-setting').addEventListener('change',e=>{if(isAndroidApp())localStorage.setItem('galaxy.nativeVoice',e.target.value);else localStorage.setItem('galaxy.voice',e.target.value);}); $('recognition-language').addEventListener('change',e=>localStorage.setItem('galaxy.recognitionLanguage',e.target.value)); $('voice-rate').addEventListener('input',e=>localStorage.setItem('galaxy.voiceRate',e.target.value));
 
 function speechPlainText(text) {
-  return String(text || '').replace(/```[\s\S]*?```/g, ' Блок кода. ').replace(/`([^`]+)`/g, '$1').replace(/!\[[^\]]*\]\([^)]+\)/g, ' Изображение. ').replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1').replace(/https?:\/\/\S+/g, ' ссылка ').replace(/[#>*_~]/g, '').replace(/\s+/g, ' ').trim();
+  let spoken = String(text || '')
+    .replace(/```[\s\S]*?```/g, ' Блок кода. ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
+    .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/[#>*_~]/g, '');
+
+  // Remove emoji before TTS: some engines read them as "Smiling face".
+  try {
+    const emojiPattern = new RegExp(
+      '[\\p{Extended_Pictographic}\\p{Emoji_Modifier}\\p{Regional_Indicator}\\uFE0F\\uFE0E\\u200D\\u20E3]+',
+      'gu'
+    );
+    spoken = spoken.replace(emojiPattern, ' ');
+  } catch {
+    // Fallback for older Android WebViews without Unicode property escapes.
+    spoken = spoken.replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
+      .replace(/[\uFE0F\uFE0E\u200D\u20E3]/g, '');
+  }
+
+  return spoken
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/([,.;:!?]){2,}/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 async function stopSpeech() {
