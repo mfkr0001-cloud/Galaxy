@@ -271,6 +271,13 @@ async function onlineReply(message, memories, attachments = [], useMemory = true
 - Не утверждай, что прочитал чат, пока инструмент не вернул его содержимое.
 - Если пользователь не вошёл в аккаунт, объясни, что доступ к истории требует входа через Google.
 
+ПОИСК И СОЗДАНИЕ ИЗОБРАЖЕНИЙ:
+- Если пользователь просит найти информацию в интернете, проверить актуальные сведения, найти сайты/источники/ссылки или узнать последние новости — используй openrouter:web_search. Не утверждай, что искал, если инструмент не был вызван или не вернул результаты.
+- При ответе на основе поиска добавляй прямые Markdown-ссылки на источники, если они предоставлены инструментом.
+- Если пользователь просит создать, нарисовать или сгенерировать новое изображение — используй openrouter:image_generation. Не заменяй генерацию текстовым описанием.
+- Если инструмент недоступен или завершился ошибкой, честно сообщи об этом. Не выдумывай результаты, ссылки или созданные изображения.
+- При анализе вложенных изображений используй визуальное содержимое вложения, а не веб-поиск, если пользователь не просит искать дополнительно.
+
 Сохранённая память пользователя:
 ${memoryText}`;
 
@@ -280,9 +287,18 @@ ${memoryText}`;
   ];
   const canManageChats = Boolean(userId && pool);
   for (let step = 0; step < 4; step++) {
+    const serverTools = [
+      { type: "openrouter:web_search", parameters: { max_results: 5, max_total_results: 10 } },
+      { type: "openrouter:image_generation", parameters: {
+        ...(process.env.AI_IMAGE_MODEL ? { model: process.env.AI_IMAGE_MODEL } : {}),
+        quality: "medium",
+        output_format: "png"
+      } }
+    ];
     const payload = {
       model, messages, temperature: 0.7,
-      ...(canManageChats ? { tools: chatTools, tool_choice: "auto" } : {})
+      tools: canManageChats ? [...serverTools, ...chatTools] : serverTools,
+      tool_choice: "auto"
     };
     const response = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
@@ -299,9 +315,31 @@ ${memoryText}`;
     const toolCalls = Array.isArray(assistantMessage.tool_calls) ? assistantMessage.tool_calls : [];
     if (!toolCalls.length) {
       const content = assistantMessage.content;
-      if (typeof content === "string") return content;
-      if (Array.isArray(content)) return content.map(part => part.text || "").filter(Boolean).join("\\n");
-      return "Не удалось получить ответ от модели.";
+      const images = [];
+      const addImage = (value) => {
+        if (typeof value === "string" && /^data:image\//i.test(value)) images.push(value);
+        else if (value && typeof value === "object") {
+          const url = value.url || value.image_url?.url || value.data;
+          if (typeof url === "string" && (/^data:image\//i.test(url) || /^https?:\/\//i.test(url))) images.push(url);
+        }
+      };
+      if (Array.isArray(assistantMessage.images)) assistantMessage.images.forEach(addImage);
+      let reply = "";
+      if (typeof content === "string") reply = content;
+      else if (Array.isArray(content)) {
+        for (const part of content) {
+          if (part?.text) reply += (reply ? "\\n" : "") + part.text;
+          if (part?.type === "image_url" || part?.image_url) addImage(part.image_url || part);
+          if (part?.type === "image") addImage(part);
+        }
+      }
+      return {
+        reply: reply || (images.length ? "Готово — изображение создано." : "Не удалось получить текстовый ответ от модели."),
+        images: [...new Set(images)],
+        activity: {
+          webSearchRequests: Number(data.usage?.server_tool_use?.web_search_requests || 0)
+        }
+      };
     }
 
     messages.push({
@@ -481,11 +519,12 @@ app.post("/api/chat", async (req, res) => {
         ? "В офлайн-режиме анализ вложений пока недоступен. Переключись в онлайн-режим, чтобы Galaxy мог обработать файлы."
         : localReply(message, memories), mode: "offline" });
     }
-    const reply = await onlineReply(message, memories, attachments, useMemory, req.user?.sub || null);
-    if (reply === null) {
-      return res.json({ reply: "Онлайн-модель ещё не подключена. Проверь AI_API_KEY в переменных окружения сервера.", mode: "offline-fallback" });
+    const result = await onlineReply(message, memories, attachments, useMemory, req.user?.sub || null);
+    if (result === null) {
+      return res.json({ reply: "Онлайн-модель ещё не подключена. Проверь AI_API_KEY в переменных окружения сервера.", mode: "offline-fallback", images: [] });
     }
-    res.json({ reply, mode: "online" });
+    const normalized = typeof result === "string" ? { reply: result, images: [] } : result;
+    res.json({ ...normalized, mode: "online" });
   } catch (error) {
     console.error("Chat error:", error.message);
     res.status(502).json({ error: "Не удалось получить ответ от онлайн-модели. Проверь настройки AI-провайдера.", details: process.env.NODE_ENV === "development" ? error.message : undefined });
