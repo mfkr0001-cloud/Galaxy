@@ -1,23 +1,22 @@
 const fs = require('node:fs');
 const path = require('node:path');
-
-const manifestPath = path.join(process.cwd(), 'android', 'app', 'src', 'main', 'AndroidManifest.xml');
-if (!fs.existsSync(manifestPath)) {
-  console.error(`Android manifest not found: ${manifestPath}`);
+const packageJson = require(path.join(process.cwd(), 'package.json'));
+const gradlePath = path.join(process.cwd(), 'android', 'app', 'build.gradle');
+if (!fs.existsSync(gradlePath)) {
+  console.error(`Android Gradle file not found: ${gradlePath}`);
   process.exit(1);
 }
-let xml = fs.readFileSync(manifestPath, 'utf8');
-if (xml.includes('android:scheme="galaxy"') && xml.includes('android:host="auth"')) {
-  console.log('Galaxy deep link is already configured.');
-  process.exit(0);
-}
-const activityStart = xml.search(/<activity\b[^>]*android:name="[^"]*MainActivity"[^>]*>/);
-if (activityStart < 0) {
-  console.error('Could not find the Capacitor MainActivity in AndroidManifest.xml');
+const parts = String(packageJson.version || '1.1.0').split('.').map(value => Number.parseInt(value, 10) || 0);
+const [major = 1, minor = 1, patch = 0] = parts;
+const versionCode = major * 10000 + minor * 100 + patch;
+let gradle = fs.readFileSync(gradlePath, 'utf8');
+if (!/defaultConfig\s*\{/.test(gradle)) {
+  console.error('Could not find defaultConfig in android/app/build.gradle');
   process.exit(1);
 }
-const activityTagEnd = xml.indexOf('>', activityStart) + 1;
-const intentFilter = `\n            <intent-filter>\n                <action android:name="android.intent.action.VIEW" />\n                <category android:name="android.intent.category.DEFAULT" />\n                <category android:name="android.intent.category.BROWSABLE" />\n                <data android:scheme="galaxy" android:host="auth" />\n            </intent-filter>`;
-xml = xml.slice(0, activityTagEnd) + intentFilter + xml.slice(activityTagEnd);
-fs.writeFileSync(manifestPath, xml);
-console.log('Configured galaxy://auth deep link.');
+if (/versionCode\s+\d+/.test(gradle)) gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
+else gradle = gradle.replace(/(defaultConfig\s*\{)/, `$1\n        versionCode ${versionCode}`);
+if (/versionName\s+['"][^'"]*['"]/.test(gradle)) gradle = gradle.replace(/versionName\s+['"][^'"]*['"]/, `versionName "${packageJson.version}"`);
+else gradle = gradle.replace(/(defaultConfig\s*\{[^\n]*\n)/, `$1        versionName "${packageJson.version}"\n`);
+fs.writeFileSync(gradlePath, gradle);
+console.log(`Configured Android version ${packageJson.version} (code ${versionCode}).`);
