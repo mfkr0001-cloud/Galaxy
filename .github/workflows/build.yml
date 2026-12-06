@@ -61,6 +61,8 @@ jobs:
         run: npx cap add android
       - name: Configure Android deep link
         run: node scripts/configure-android-deeplink.cjs
+      - name: Set Android app version
+        run: node scripts/configure-android-version.cjs
       - name: Sync web app
         run: npx cap sync android
       - name: Build debug APK
