@@ -504,7 +504,7 @@ app.get("/api/health", (_req, res) => {
     database: pool ? "postgresql" : "temporary-memory",
     aiProvider: ai.provider,
     onlineAIConfigured: Boolean(ai.apiKey),
-    imageGenerationConfigured: ai.provider === "openrouter" && Boolean(ai.apiKey && process.env.AI_IMAGE_MODEL)
+    imageGenerationConfigured: ai.provider === "openrouter" && Boolean(ai.apiKey)
   });
 });
 
@@ -611,44 +611,61 @@ app.post("/api/files/generate", async (req, res) => {
   }
 });
 
-// Image generation uses an OpenRouter-compatible chat-completions image modality.
-// Set AI_IMAGE_MODEL to a model that explicitly supports image generation.
+// Image generation uses OpenRouter's dedicated Images API.
+// AI_IMAGE_MODEL is optional; the default is a currently documented image model.
 app.post("/api/images/generate", async (req, res) => {
   const prompt = String(req.body.prompt || "").trim();
   if (!prompt) return res.status(400).json({ error: "Опиши изображение." });
   if (prompt.length > 2000) return res.status(400).json({ error: "Описание слишком длинное (максимум 2000 символов)." });
-  const ai = getAIConfig();
-  const apiKey = ai.apiKey;
-  const model = process.env.AI_IMAGE_MODEL;
-  const baseUrl = ai.baseUrl;
-  if (ai.provider !== "openrouter") return res.status(503).json({ error: "Генерация изображений сейчас доступна только при AI_PROVIDER=openrouter." });
-  if (!apiKey) return res.status(503).json({ error: "Не настроен API-ключ OpenRouter (AI_API_KEY)." });
-  if (!model) return res.status(503).json({ error: "Генерация изображений ещё не настроена. Добавь AI_IMAGE_MODEL в Render Environment — модель должна поддерживать генерацию изображений через OpenRouter." });
+  let ai;
+  try { ai = getAIConfig(); }
+  catch (error) { return res.status(503).json({ error: error.message }); }
+  if (ai.provider !== "openrouter") return res.status(503).json({ error: "Генерация изображений доступна при AI_PROVIDER=openrouter." });
+  if (!ai.apiKey) return res.status(503).json({ error: "Не настроен API-ключ OpenRouter (AI_API_KEY)." });
+
+  const model = String(process.env.AI_IMAGE_MODEL || "bytedance-seed/seedream-4.5").trim();
   try {
-    const response = await fetch(`${baseUrl}/chat/completions`, {
+    const response = await fetch(`${ai.baseUrl}/images`, {
       method: "POST",
-      headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ model, modalities: ["image", "text"], messages: [{ role: "user", content: `Создай изображение по описанию: ${prompt}` }] })
+      headers: {
+        "Authorization": `Bearer ${ai.apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ model, prompt }),
+      signal: AbortSignal.timeout(120000)
     });
     if (!response.ok) {
       const detail = await response.text();
-      console.error("Image generation provider error:", response.status, detail.slice(0, 500));
-      return res.status(502).json({ error: "Модель изображений не смогла создать картинку. Проверь AI_IMAGE_MODEL и поддержку генерации изображений у выбранной модели." });
+      console.error("Image generation provider error:", response.status, detail.slice(0, 1000));
+      let providerMessage = "Провайдер не смог создать изображение.";
+      try {
+        const parsed = JSON.parse(detail);
+        providerMessage = parsed.error?.message || parsed.message || providerMessage;
+      } catch {}
+      return res.status(response.status === 429 ? 429 : 502).json({
+        error: `Не удалось создать изображение (${response.status}): ${providerMessage}`
+      });
     }
+
     const data = await response.json();
-    const message = data.choices?.[0]?.message || {};
-    const image = message.images?.[0];
-    const imageUrl = image?.image_url?.url || image?.url || null;
-    if (imageUrl && imageUrl.startsWith("data:")) {
-      const match = imageUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    const item = data.data?.[0] || {};
+    if (typeof item.b64_json === "string" && item.b64_json.length) {
+      return res.json({ b64: item.b64_json, mimeType: item.media_type || "image/png" });
+    }
+    if (typeof item.url === "string" && /^https:\/\//i.test(item.url)) {
+      return res.json({ url: item.url });
+    }
+    // Compatibility with providers that return inline data URLs.
+    if (typeof item.url === "string") {
+      const match = item.url.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
       if (match) return res.json({ b64: match[2], mimeType: match[1] });
     }
-    if (imageUrl && /^https:\/\//i.test(imageUrl)) return res.json({ url: imageUrl });
-    const textContent = typeof message.content === "string" ? message.content : "";
-    return res.status(502).json({ error: textContent || "Модель не вернула изображение. Выбери модель с поддержкой image output." });
+    console.error("Image generation returned an unexpected response:", JSON.stringify(data).slice(0, 1000));
+    return res.status(502).json({ error: "OpenRouter ответил, но не вернул изображение. Проверь доступность выбранной модели." });
   } catch (error) {
     console.error("Image generation error:", error.message);
-    res.status(502).json({ error: "Не удалось подключиться к модели генерации изображений." });
+    const timedOut = error.name === "TimeoutError" || error.name === "AbortError";
+    return res.status(502).json({ error: timedOut ? "Генерация заняла слишком много времени. Попробуй ещё раз." : "Не удалось подключиться к сервису генерации изображений." });
   }
 });
 
