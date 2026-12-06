@@ -58,3 +58,30 @@ body.light{color-scheme:light;--bg:#f5f2fa;--panel:#fff;--panel2:#f1ebfa;--line:
 .history-row{z-index:1}
 .history-row:focus-within{z-index:121}
 .processing-status{margin:2px 0 0 13px}
+
+
+/* Galaxy 0.7 — shared startup identity and responsive loading animation */
+.galaxy-splash{
+  position:fixed;inset:0;z-index:9999;display:grid;place-items:center;
+  background:radial-gradient(ellipse at 50% 42%,#291744 0%,#130d20 48%,#09070f 100%);
+  animation:galaxySplashExit .6s ease 1.05s forwards;
+}
+.splash-content{display:flex;flex-direction:column;align-items:center;gap:5px;text-align:center;animation:galaxySplashFloat 2s ease-in-out infinite}
+.splash-icon{width:112px;height:112px;object-fit:cover;border-radius:29px;box-shadow:0 0 55px #9d63ff66,0 0 110px #6f39c833}
+.splash-name{margin-top:10px;color:#fff;font-size:27px;font-weight:750;letter-spacing:.7px}
+.splash-caption{color:#b79bdf;font-size:9px;letter-spacing:3px}
+.splash-loader{width:118px;height:3px;margin-top:22px;overflow:hidden;border-radius:9px;background:#ffffff1c}
+.splash-loader span{display:block;width:38%;height:100%;border-radius:9px;background:linear-gradient(90deg,#9c70f5,#f0e4ff,#9c70f5);animation:galaxyLoadingBar 1.15s ease-in-out infinite}
+@keyframes galaxySplashExit{to{opacity:0;visibility:hidden}}
+@keyframes galaxySplashFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-7px)}}
+@keyframes galaxyLoadingBar{0%{transform:translateX(-110%)}100%{transform:translateX(310%)}}
+.app-shell{animation:galaxyAppEnter .55s ease both}
+@keyframes galaxyAppEnter{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+.brand-icon{display:block;object-fit:cover;overflow:hidden;box-shadow:0 0 26px #8a55d844}
+.welcome-orb{display:block;object-fit:cover;overflow:hidden;box-shadow:0 0 55px #9d6cff44;animation:galaxyWelcomeFloat 4.2s ease-in-out infinite}
+@keyframes galaxyWelcomeFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}
+.welcome-title{min-height:1.35em}
+@media(prefers-reduced-motion:reduce){
+  .galaxy-splash{animation-duration:.15s;animation-delay:.1s}
+  .splash-content,.splash-loader span,.app-shell,.welcome-orb{animation:none}
+}

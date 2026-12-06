@@ -303,11 +303,38 @@ async function generateConversationTitle(chat, userMessage, assistantReply) {
     if (currentChat()?.id === chat.id) $('page-title').textContent = title;
   } catch (error) { console.warn('Galaxy: title generation failed:', error); }
 }
+const WELCOME_PHRASES = [
+  'С чего начнём?',
+  'Что сегодня исследуем?',
+  'Есть идея? Давай разберёмся.',
+  'О чём поговорим?',
+  'Готов помочь с новым проектом.',
+  'Какую задачу решим сегодня?',
+  'Что у тебя на уме?',
+  'Давай создадим что-нибудь интересное.',
+  'Слушаю тебя. Что будем делать?',
+  'Любопытно, что придумаем сегодня?'
+];
+function getWelcomePhrase(chat) {
+  if (!chat) return WELCOME_PHRASES[0];
+  if (!chat.welcomePhrase) {
+    const previous = state.lastWelcomePhrase || '';
+    const choices = WELCOME_PHRASES.filter(phrase => phrase !== previous);
+    chat.welcomePhrase = choices[Math.floor(Math.random() * choices.length)] || WELCOME_PHRASES[0];
+    state.lastWelcomePhrase = chat.welcomePhrase;
+  }
+  return chat.welcomePhrase;
+}
 function renderChat() {
   const messages = $('messages'); messages.innerHTML = '';
   const chat = currentChat();
-  if (!chat || !chat.messages.length) { messages.innerHTML = '<div class="welcome"><div class="welcome-orb">✦</div><h2>Чем займёмся?</h2><p>Я Galaxy. Могу помочь с вопросами, идеями, текстами и кодом.</p><div class="suggestions"><button data-prompt="Объясни мне сложную тему простыми словами">Объяснить тему</button><button data-prompt="Помоги написать или исправить код">Помочь с кодом</button><button data-prompt="Помоги придумать идею для проекта">Придумать проект</button></div></div>'; }
-  else chat.messages.forEach(m => renderMessage(m.role, m.text, m.images || []));
+  if (!chat || !chat.messages.length) {
+    const welcome = document.createElement('div');
+    welcome.className = 'welcome';
+    welcome.innerHTML = '<img class="welcome-orb" src="assets/galaxy-icon.png" alt="Galaxy"><h2 class="welcome-title"></h2><p>Я Galaxy. Могу помочь с вопросами, идеями, текстами и кодом.</p><div class="suggestions"><button data-prompt="Объясни мне сложную тему простыми словами">Объяснить тему</button><button data-prompt="Помоги написать или исправить код">Помочь с кодом</button><button data-prompt="Помоги придумать идею для проекта">Придумать проект</button></div>';
+    welcome.querySelector('.welcome-title').textContent = getWelcomePhrase(chat);
+    messages.append(welcome);
+  } else chat.messages.forEach(m => renderMessage(m.role, m.text, m.images || []));
   $('page-title').textContent = chat?.title || 'Новый чат';
 }
 function renderHistory() {
@@ -422,7 +449,7 @@ async function deleteAllChats() {
 }
 
 document.addEventListener('click', () => document.querySelectorAll('.history-menu').forEach(menu => menu.classList.add('hidden')));
-function newChat() { const chat = { id: makeId(), title: 'Новый чат', messages: [], createdAt: Date.now() }; state.draftChat = chat; state.currentChatId = chat.id; renderChat(); renderHistory(); showPage('chat'); $('message-input').focus(); }
+function newChat() { const chat = { id: makeId(), title: 'Новый чат', messages: [], createdAt: Date.now() }; getWelcomePhrase(chat); state.draftChat = chat; state.currentChatId = chat.id; renderChat(); renderHistory(); showPage('chat'); $('message-input').focus(); }
 function showPage(page) {
   ['chat','memory','settings'].forEach(name => { $(`${name}-page`).classList.toggle('hidden', name !== page); document.querySelector(`.nav[data-page="${name}"]`)?.classList.toggle('active', name === page); });
   $('page-title').textContent = page === 'chat' ? (currentChat()?.title || 'Новый чат') : page === 'memory' ? 'Память' : 'Настройки';

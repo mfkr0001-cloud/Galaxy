@@ -5,13 +5,21 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#100b1a">
   <title>Galaxy — Personal AI</title>
-  <link rel="stylesheet" href="style.css?v=0.6.2">
+  <link rel="stylesheet" href="style.css?v=0.7.0">
 </head>
 <body>
+<div id="galaxy-splash" class="galaxy-splash" role="status" aria-label="Загрузка Galaxy">
+  <div class="splash-content">
+    <img src="assets/galaxy-icon.png" class="splash-icon" alt="Galaxy">
+    <div class="splash-name">Galaxy</div>
+    <div class="splash-caption">PERSONAL AI</div>
+    <div class="splash-loader" aria-hidden="true"><span></span></div>
+  </div>
+</div>
 <div class="app-shell">
   <aside class="sidebar" id="sidebar">
     <div class="brand-row">
-      <div class="brand"><div class="brand-icon">✦</div><div><strong>Galaxy</strong><small>PERSONAL AI</small></div></div>
+      <div class="brand"><img class="brand-icon" src="assets/galaxy-icon.png" alt="Galaxy"><div><strong>Galaxy</strong><small>PERSONAL AI</small></div></div>
       <button class="icon-btn mobile-close" id="sidebar-close" aria-label="Закрыть меню">×</button>
     </div>
     <button class="new-chat" id="new-chat"><span>＋</span> Новый чат</button>
@@ -31,7 +39,7 @@
     </header>
 
     <section id="chat-page" class="page chat-page">
-      <div id="messages" class="messages"><div class="welcome"><div class="welcome-orb">✦</div><h2>Чем займёмся?</h2><p>Я Galaxy. Могу помочь с вопросами, идеями, текстами и кодом.</p><div class="welcome-account"><button type="button" class="primary-btn" data-open-account>Войти через Google · сохранять чаты</button><p>Можно продолжить и без аккаунта — гостевые чаты не сохраняются.</p></div><div class="suggestions"><button data-prompt="Объясни мне сложную тему простыми словами">Объяснить тему</button><button data-prompt="Помоги написать или исправить код">Помочь с кодом</button><button data-prompt="Помоги придумать идею для проекта">Придумать проект</button></div></div></div>
+      <div id="messages" class="messages"><div class="welcome"><img class="welcome-orb" src="assets/galaxy-icon.png" alt="Galaxy"><h2>Чем займёмся?</h2><p>Я Galaxy. Могу помочь с вопросами, идеями, текстами и кодом.</p><div class="welcome-account"><button type="button" class="primary-btn" data-open-account>Войти через Google · сохранять чаты</button><p>Можно продолжить и без аккаунта — гостевые чаты не сохраняются.</p></div><div class="suggestions"><button data-prompt="Объясни мне сложную тему простыми словами">Объяснить тему</button><button data-prompt="Помоги написать или исправить код">Помочь с кодом</button><button data-prompt="Помоги придумать идею для проекта">Придумать проект</button></div></div></div>
       <div id="attachment-preview" class="attachment-preview hidden"></div>
       <form id="chat-form" class="composer-wrap">
         <div class="composer-tools"><label class="tool-btn" for="file-input" title="Прикрепить файл">＋<span>Файл</span></label><input id="file-input" type="file" multiple accept="*/*"><button class="tool-btn" type="button" id="image-tool" title="Создать изображение">▧<span>Создать изображение</span></button><button class="tool-btn" type="button" id="file-create-tool" title="Создать файл с помощью Galaxy">＋<span>Создать файл</span></button><span class="tool-spacer"></span><button class="tool-btn voice-btn" type="button" id="voice-input" title="Голосовой ввод" aria-label="Голосовой ввод">🎙</button></div>
@@ -78,7 +86,7 @@
 <div id="account-modal" class="modal hidden" role="dialog" aria-modal="true">
   <div class="modal-card account-card">
     <button class="icon-btn account-close" id="account-close" aria-label="Закрыть">×</button>
-    <div class="welcome-orb">✦</div><h2>Вход в Galaxy</h2>
+    <img class="welcome-orb" src="assets/galaxy-icon.png" alt="Galaxy"><h2>Вход в Galaxy</h2>
     <p>Войди через Google, чтобы сохранять чаты и синхронизировать их между устройствами.</p>
     <div id="google-signin"></div>
     <p class="setting-note">Без входа Galaxy работает в гостевом режиме. Гостевые чаты не сохраняются и исчезают после закрытия приложения.</p>
@@ -87,6 +95,6 @@
   </div>
 </div>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
-<script src="config.js?v=0.5.2"></script><script src="app.js?v=0.6.3"></script>
+<script src="config.js?v=0.5.2"></script><script src="app.js?v=0.7.0"></script>
 </body>
 </html>
