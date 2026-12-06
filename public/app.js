@@ -598,12 +598,19 @@ function refreshVoiceOptions() {
   select.innerHTML = '<option value="">Системный голос</option>';
   voices.forEach(voice => {
     const option = document.createElement('option');
-    option.value = voice.name;
-    option.textContent = `${voice.name} (${voice.lang})`;
+    // voiceURI distinguishes voices that share the same display name.
+    option.value = voice.voiceURI || `${voice.name}::${voice.lang}`;
+    option.textContent = `${voice.name || 'Голос'} (${voice.lang || 'язык неизвестен'})`;
     select.append(option);
   });
   select.value = saved;
-  if (saved && select.value !== saved) localStorage.removeItem('galaxy.voice');
+  if (saved && select.value !== saved) {
+    const legacyVoice = voices.find(voice => voice.name === saved);
+    if (legacyVoice) {
+      select.value = legacyVoice.voiceURI || `${legacyVoice.name}::${legacyVoice.lang}`;
+      localStorage.setItem('galaxy.voice', select.value);
+    } else localStorage.removeItem('galaxy.voice');
+  }
 }
 
 async function loadNativeVoiceOptions() {
@@ -615,15 +622,24 @@ async function loadNativeVoiceOptions() {
     const voices = Array.isArray(result?.voices) ? result.voices : [];
     nativeVoicesCache = voices;
     const select = $('voice-setting');
-    const saved = localStorage.getItem('galaxy.nativeVoice') || '';
+    let saved = localStorage.getItem('galaxy.nativeVoice') || '';
     select.innerHTML = '<option value="">Системный голос</option>';
     voices.forEach((voice, index) => {
       const option = document.createElement('option');
-      option.value = String(index);
-      option.textContent = `${voice.name || `Голос ${index + 1}`} (${voice.lang || 'система'})`;
+      // Android's plugin exposes the unique engine voice name as voiceURI;
+      // its `name` field is only the language/country and is often duplicated.
+      option.value = voice.voiceURI || String(index);
+      const uniqueName = voice.voiceURI || voice.name || `Голос ${index + 1}`;
+      option.textContent = `${uniqueName} (${voice.lang || 'система'})`;
       select.append(option);
     });
+    // Migrate the old index-based setting to a stable unique voice identifier.
+    if (saved && /^\d+$/.test(saved) && voices[Number(saved)]) {
+      saved = voices[Number(saved)].voiceURI || saved;
+      localStorage.setItem('galaxy.nativeVoice', saved);
+    }
     select.value = saved;
+    if (saved && select.value !== saved) localStorage.removeItem('galaxy.nativeVoice');
   } catch (error) {
     console.warn('Galaxy: native voice list unavailable:', error);
   }
@@ -722,8 +738,13 @@ async function speakText(text) {
       await nativeTts.stop?.();
       await ensureNativeVoices();
       const selectedValue = localStorage.getItem('galaxy.nativeVoice') || '';
-      const selectedIndex = selectedValue !== '' ? Number(selectedValue) : -1;
-      const selectedVoice = Number.isInteger(selectedIndex) && selectedIndex >= 0 ? nativeVoicesCache[selectedIndex] : null;
+      const selectedIndex = selectedValue
+        ? nativeVoicesCache.findIndex(voice => voice.voiceURI === selectedValue)
+        : -1;
+      // Keep compatibility with a previously saved numeric index.
+      const legacyIndex = selectedIndex < 0 && /^\d+$/.test(selectedValue) ? Number(selectedValue) : -1;
+      const resolvedIndex = selectedIndex >= 0 ? selectedIndex : legacyIndex;
+      const selectedVoice = resolvedIndex >= 0 ? nativeVoicesCache[resolvedIndex] : null;
       const chunks = splitSpeechByLanguage(clean, preferredLang);
       for (const chunk of chunks) {
         const lang = chunk.lang || preferredLang;
@@ -734,7 +755,7 @@ async function speakText(text) {
         const languageMatches = voice => voice?.lang && voice.lang.toLowerCase().split('-')[0] === lang.toLowerCase().split('-')[0];
         const matchingIndex = nativeVoicesCache.findIndex(languageMatches);
         const selectedMatches = selectedVoice && languageMatches(selectedVoice);
-        const voiceIndex = selectedMatches ? selectedIndex : matchingIndex;
+        const voiceIndex = selectedMatches ? resolvedIndex : matchingIndex;
         const options = { text: chunk.text, lang, rate, pitch: 1, volume: 1, queueStrategy: 1 };
         if (voiceIndex >= 0) options.voice = voiceIndex;
         await nativeTts.speak(options);
@@ -747,8 +768,10 @@ async function speakText(text) {
 
   if ('speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined') {
     const browserVoices = window.speechSynthesis.getVoices();
-    const selectedName = localStorage.getItem('galaxy.voice') || '';
-    const selectedVoice = browserVoices.find(item => item.name === selectedName);
+    const selectedId = localStorage.getItem('galaxy.voice') || '';
+    const selectedVoice = browserVoices.find(item =>
+      (item.voiceURI || `${item.name}::${item.lang}`) === selectedId || item.name === selectedId
+    );
     const chunks = splitSpeechByLanguage(clean, preferredLang);
     for (const chunk of chunks) {
       await new Promise((resolve, reject) => {
