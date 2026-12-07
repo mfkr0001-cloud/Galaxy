@@ -120,9 +120,9 @@ function renderHistory() {
 }
 function newChat() { const chat = { id: makeId(), title: 'Новый чат', messages: [], createdAt: Date.now() }; state.chats.push(chat); state.currentChatId = chat.id; saveState(); renderChat(); renderHistory(); showPage('chat'); $('message-input').focus(); }
 function showPage(page) {
-  ['chat','memory','settings'].forEach(name => { $(`${name}-page`).classList.toggle('hidden', name !== page); document.querySelector(`.nav[data-page="${name}"]`)?.classList.toggle('active', name === page); });
-  $('page-title').textContent = page === 'chat' ? (currentChat()?.title || 'Новый чат') : page === 'memory' ? 'Память' : 'Настройки';
-  if (page === 'memory') loadMemories(); if (page === 'settings') loadSettings();
+  ['chat','hub','tree','memory','settings'].forEach(name => { $(`${name}-page`).classList.toggle('hidden', name !== page); document.querySelector(`.nav[data-page="${name}"]`)?.classList.toggle('active', name === page); });
+  $('page-title').textContent = page === 'chat' ? (currentChat()?.title || 'Новый чат') : ({hub:'Galaxy Hub',tree:'Наряди ёлку',memory:'Память',settings:'Настройки'}[page] || 'Galaxy');
+  if (page === 'memory') loadMemories(); if (page === 'settings') loadSettings(); if (page === 'hub') renderHub(); if (page === 'tree') renderTreeQuest();
 }
 function closeSidebar() { $('sidebar').classList.remove('open'); $('sidebar-scrim').classList.remove('show'); }
 function openSidebar() { $('sidebar').classList.add('open'); $('sidebar-scrim').classList.add('show'); }
@@ -314,6 +314,58 @@ $('generate-file').addEventListener('click',async()=>{
 });
 
 async function checkServer(){try{const response=await fetch(`${API_BASE}/api/health`);const data=await response.json();$('connection-label').textContent=data.status==='running'?'Сервер подключён':'Сервер недоступен';$('server-info').textContent=data.status==='running'?'Подключён':'Недоступен';$('server-info').style.color=data.status==='running'?'#a8e0bd':'#e6a0a0';}catch{$('connection-label').textContent='Нет подключения';$('server-info').textContent='Недоступен';$('server-info').style.color='#e6a0a0';}}
+
+// Hub and seasonal quest are stored locally. They do not require a server migration.
+const HUB_KEY='galaxy.hub.v1', TREE_KEY='galaxy.treeQuest.2026.v1';
+const questItems=[
+ ['Первое знакомство','Поздоровайся с Galaxy и расскажи, чем хочешь заняться в декабре.','Игрушка-звезда'],
+ ['Идея дня','Попроси Galaxy придумать три идеи для небольшого проекта.','Золотой шар'],
+ ['Новая заметка','Создай в Galaxy Hub заметку с одной интересной идеей.','Снежинка'],
+ ['Проверка знаний','Попроси Galaxy объяснить тебе что-нибудь новое простыми словами.','Красный шар'],
+ ['Мини-план','Составь с Galaxy план на завтра из трёх дел.','Гирлянда'],
+ ['Творческий день','Попроси Galaxy придумать короткую зимнюю историю.','Колокольчик'],
+ ['Проект недели','Добавь один свой проект в Galaxy Hub.','Синий шар'],
+ ['Полезный вопрос','Задай Galaxy вопрос о теме, которую давно хотел понять.','Леденец'],
+ ['Порядок в делах','Добавь задачу в Hub и отметь её выполненной.','Золотая звезда'],
+ ['Новый навык','Попроси Galaxy подсказать один навык, который можно изучить.','Снежный шар'],
+ ['День творчества','Попроси Galaxy помочь придумать дизайн или персонажа.','Розовый шар'],
+ ['Маленькая цель','Запиши в заметки одну цель на эту неделю.','Фонарик'],
+ ['Поищи решение','Расскажи Galaxy о небольшой проблеме и попроси план решения.','Зелёный шар'],
+ ['Время для идей','Попроси Galaxy придумать название для вымышленного приложения.','Бант'],
+ ['Улучши проект','Выбери проект в Hub и добавь к нему следующую задачу.','Звёздная игрушка'],
+ ['Узнай новое','Попроси Galaxy рассказать интересный факт о космосе или технологиях.','Сосулька'],
+ ['Подведи итог','Расскажи Galaxy, что получилось у тебя за последние дни.','Серебряный шар'],
+ ['План на выходные','Составь с Galaxy спокойный план интересных занятий.','Мини-подарок'],
+ ['Сохрани важное','Добавь в Hub заметку с тем, что не хочешь забыть.','Снежный колокольчик'],
+ ['Попробуй иначе','Попроси Galaxy предложить другой способ решения знакомой задачи.','Фиолетовый шар'],
+ ['День благодарности','Напиши Galaxy, какая его функция оказалась полезной.','Светящаяся звезда'],
+ ['Новая задача','Добавь в Hub задачу для одного из своих проектов.','Конфета'],
+ ['Твои итоги','Попроси Galaxy помочь подвести итоги декабря.','Большой шар'],
+ ['Финал праздника','Поблагодари Galaxy и выбери украшение для верхушки ёлки.','Праздничная звезда']
+];
+function readHub(){try{return JSON.parse(localStorage.getItem(HUB_KEY))||{projects:[],tasks:[],notes:[],favorites:[]};}catch{return {projects:[],tasks:[],notes:[],favorites:[]};}}
+function writeHub(data){localStorage.setItem(HUB_KEY,JSON.stringify(data));}
+function hubEntry(title,detail='',actions=[]){const row=document.createElement('div');row.className='hub-entry';const main=document.createElement('div');main.className='hub-entry-main';const strong=document.createElement('strong');strong.textContent=title;main.append(strong);if(detail){const small=document.createElement('small');small.textContent=detail;main.append(small);}row.append(main);actions.forEach(({label,run})=>{const b=document.createElement('button');b.textContent=label;b.addEventListener('click',run);row.append(b);});return row;}
+function fillHubList(id,items,empty,make){const box=$(id);box.innerHTML='';if(!items.length){const e=document.createElement('div');e.className='hub-empty';e.textContent=empty;box.append(e);return;}items.forEach(item=>box.append(make(item)));}
+function renderHub(){const d=readHub();const done=d.tasks.filter(x=>x.done).length; $('hub-stats').innerHTML=`<div class="hub-stat"><strong>${d.projects.length}</strong><span>Проектов</span></div><div class="hub-stat"><strong>${done}/${d.tasks.length}</strong><span>Задач выполнено</span></div><div class="hub-stat"><strong>${d.notes.length}</strong><span>Заметок</span></div>`;
+ fillHubList('hub-projects',d.projects,'Пока нет проектов. Создай первый!',x=>hubEntry(x.title,x.description,[{label:'Удалить',run:()=>{const v=readHub();v.projects=v.projects.filter(a=>a.id!==x.id);writeHub(v);renderHub();}}]));
+ fillHubList('hub-tasks',d.tasks,'Задач пока нет.',x=>hubEntry(x.title,x.done?'Выполнено':'В процессе',[{label:x.done?'↶':'✓',run:()=>{const v=readHub();const a=v.tasks.find(a=>a.id===x.id);if(a)a.done=!a.done;writeHub(v);renderHub();}},{label:'×',run:()=>{const v=readHub();v.tasks=v.tasks.filter(a=>a.id!==x.id);writeHub(v);renderHub();}}]));
+ fillHubList('hub-notes',d.notes,'Заметок пока нет.',x=>hubEntry(x.title,x.body,[{label:'Удалить',run:()=>{const v=readHub();v.notes=v.notes.filter(a=>a.id!==x.id);writeHub(v);renderHub();}}]));
+ fillHubList('hub-favorites',d.favorites,'Пока ничего не закреплено.',x=>hubEntry(x.title,x.body,[{label:'Убрать',run:()=>{const v=readHub();v.favorites=v.favorites.filter(a=>a.id!==x.id);writeHub(v);renderHub();}}]));}
+function addHubItem(kind){const title=prompt(kind==='projects'?'Название проекта':kind==='tasks'?'Текст задачи':'Заголовок заметки');if(!title?.trim())return;const d=readHub(),item={id:makeId(),title:title.trim().slice(0,100)};if(kind==='projects')item.description=(prompt('Краткое описание проекта (необязательно)')||'').slice(0,300);if(kind==='notes')item.body=(prompt('Текст заметки')||'').slice(0,2000);if(kind==='tasks')item.done=false;d[kind].unshift(item);writeHub(d);renderHub();}
+$('add-project').addEventListener('click',()=>addHubItem('projects'));$('add-task').addEventListener('click',()=>addHubItem('tasks'));$('add-note').addEventListener('click',()=>addHubItem('notes'));
+$('add-favorite').addEventListener('click',()=>{const title=prompt('Что сохранить в избранное?');if(!title?.trim())return;const body=prompt('Комментарий или ссылка (необязательно)')||'';const d=readHub();d.favorites.unshift({id:makeId(),title:title.trim().slice(0,100),body:body.slice(0,500)});writeHub(d);renderHub();});
+$('continue-work').addEventListener('click',()=>{showPage('chat');$('message-input').value='Давай продолжим работу над моими проектами. Помоги определить следующий шаг.';$('message-input').focus();});
+const questStartDate=new Date(2026,11,7), questEndDate=new Date(2026,11,30);
+function localDay(d){return new Date(d.getFullYear(),d.getMonth(),d.getDate());}
+function questState(){try{return JSON.parse(localStorage.getItem(TREE_KEY))||{completed:[],started:[]};}catch{return {completed:[],started:[]};}}
+function renderTreeQuest(){const now=localDay(new Date());const start=localDay(questStartDate);const day=Math.floor((now-start)/86400000);const active=Math.max(0,Math.min(23,day));const data=questState();const q=questItems[active];const date=new Date(2026,11,7+active);$('quest-date').textContent=date.toLocaleDateString('ru-RU',{day:'numeric',month:'long'});$('quest-title').textContent=q[0];$('quest-description').textContent=q[1];$('quest-reward').textContent=`Награда: ${q[2]} ✨`;
+ const inPeriod=day>=0&&day<24;const done=data.completed.includes(active);$('quest-start').disabled=!inPeriod||done;$('quest-start').textContent=done?'Задание выполнено':(data.started.includes(active)?'Продолжить в чате':'Начать задание');$('quest-complete').disabled=!inPeriod||done||!data.started.includes(active);$('quest-foot').textContent=done?'Украшение добавлено на ёлку. Возвращайся за следующим заданием завтра.':!inPeriod?(day<0?'Задания начнутся 7 декабря.':'Все 24 задания завершены! С праздником!'):'Нажми «Начать задание», выполни его с Galaxy, затем подтверди выполнение.';
+ const ornaments=$('tree-ornaments');ornaments.innerHTML='';data.completed.forEach(()=>{const b=document.createElement('i');b.className='tree-bauble';ornaments.append(b);});$('tree-progress').textContent=`${data.completed.length} из 24 украшений`;
+ const cal=$('quest-calendar');cal.innerHTML='';questItems.forEach((item,i)=>{const b=document.createElement('div');b.className='quest-day'+(data.completed.includes(i)?' done':'')+(i===active&&inPeriod?' today':'')+(i>day?' locked':'');b.innerHTML=`<strong>${7+i}</strong>${data.completed.includes(i)?'✓':i>day?'🔒':'День'}`;cal.append(b);});}
+$('quest-start').addEventListener('click',()=>{const now=localDay(new Date()),day=Math.floor((now-localDay(questStartDate))/86400000);if(day<0||day>23)return;const d=questState();if(!d.started.includes(day))d.started.push(day);localStorage.setItem(TREE_KEY,JSON.stringify(d));const q=questItems[day];showPage('chat');$('message-input').value=q[1];$('message-input').focus();renderTreeQuest();});
+$('quest-complete').addEventListener('click',()=>{const day=Math.floor((localDay(new Date())-localDay(questStartDate))/86400000);const d=questState();if(day<0||day>23||!d.started.includes(day)||d.completed.includes(day))return;d.completed.push(day);localStorage.setItem(TREE_KEY,JSON.stringify(d));renderTreeQuest();});
+
 function startSnowfall() {
   const layer = $('snow-layer');
   if (!layer || layer.childElementCount) return;
