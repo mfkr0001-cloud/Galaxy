@@ -203,8 +203,16 @@ function getAIConfig({ vision = false } = {}) {
         : (process.env.GROQ_MODEL || "llama-3.3-70b-versatile")
     };
   }
+  if (provider === "gemini") {
+    return {
+      provider,
+      apiKey: process.env.GEMINI_API_KEY,
+      baseUrl: (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta/openai").replace(/\/$/, ""),
+      model: (vision && process.env.GEMINI_VISION_MODEL) || process.env.GEMINI_MODEL || "gemini-3.8-flash"
+    };
+  }
   if (provider !== "openrouter") {
-    throw new Error(`Unsupported AI_PROVIDER: ${provider}. Use openrouter or groq.`);
+    throw new Error(`Unsupported AI_PROVIDER: ${provider}. Use openrouter, gemini or groq.`);
   }
   return {
     provider,
@@ -212,6 +220,40 @@ function getAIConfig({ vision = false } = {}) {
     baseUrl: (process.env.AI_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/$/, ""),
     model: (vision && process.env.AI_VISION_MODEL) || process.env.AI_MODEL || "openrouter/free"
   };
+}
+
+function providerRetryAt(response, detail) {
+  const now = Date.now();
+  const retryAfter = response.headers.get("retry-after");
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds) && seconds > 0) return now + seconds * 1000;
+    const date = Date.parse(retryAfter);
+    if (Number.isFinite(date) && date > now) return date;
+  }
+  const reset = response.headers.get("x-ratelimit-reset") || response.headers.get("ratelimit-reset");
+  if (reset) {
+    const value = Number(reset);
+    if (Number.isFinite(value) && value > 0) return value > 1e12 ? value : value > 1e9 ? value * 1000 : now + value * 1000;
+  }
+  try {
+    const data = JSON.parse(detail);
+    const findDelay = value => {
+      if (!value || typeof value !== "object") return null;
+      for (const [key, child] of Object.entries(value)) {
+        if (/retryDelay/i.test(key) && typeof child === "string") {
+          const match = child.match(/([\d.]+)s/i);
+          if (match) return Number(match[1]);
+        }
+        const nested = findDelay(child);
+        if (nested) return nested;
+      }
+      return null;
+    };
+    const delay = findDelay(data);
+    if (delay > 0) return now + delay * 1000;
+  } catch {}
+  return 0;
 }
 
 async function onlineReply(message, memories, attachments = [], useMemory = true, userId = null) {
@@ -334,7 +376,15 @@ ${memoryText}`;
     });
     if (!response.ok) {
       const detail = await response.text();
-      throw new Error(`AI provider returned ${response.status}: ${detail.slice(0, 500)}`);
+      const error = new Error(`AI provider returned ${response.status}: ${detail.slice(0, 500)}`);
+      error.status = response.status;
+      error.retryAt = providerRetryAt(response, detail);
+      error.provider = provider;
+      error.providerMessage = (() => {
+        try { const parsed = JSON.parse(detail); return parsed.error?.message || parsed.message || ""; }
+        catch { return ""; }
+      })();
+      throw error;
     }
     const data = await response.json();
     const assistantMessage = data.choices?.[0]?.message;
@@ -504,6 +554,7 @@ app.get("/api/health", (_req, res) => {
     database: pool ? "postgresql" : "temporary-memory",
     aiProvider: ai.provider,
     onlineAIConfigured: Boolean(ai.apiKey),
+    aiModel: ai.model,
     imageGenerationConfigured: ai.provider === "openrouter" && Boolean(ai.apiKey)
   });
 });
@@ -555,7 +606,20 @@ app.post("/api/chat", async (req, res) => {
     res.json({ ...normalized, mode: "online" });
   } catch (error) {
     console.error("Chat error:", error.message);
-    res.status(502).json({ error: "Не удалось получить ответ от онлайн-модели. Проверь настройки AI-провайдера.", details: process.env.NODE_ENV === "development" ? error.message : undefined });
+    const status = [402, 429].includes(Number(error.status)) ? Number(error.status) : 502;
+    const providerNames = { openrouter: "OpenRouter", gemini: "Gemini", groq: "Groq" };
+    const provider = providerNames[error.provider] || "AI-провайдер";
+    const message = status === 429
+      ? `${provider} временно ограничил запросы. ${error.providerMessage || "Подожди сброса лимита или переключи API-провайдера."}`
+      : status === 402
+        ? `${provider}: недостаточно доступного баланса или бесплатной квоты. Можно переключить API-провайдера.`
+        : "Не удалось получить ответ от онлайн-модели. Проверь настройки AI-провайдера.";
+    res.status(status).json({
+      error: message,
+      provider,
+      retryAt: Number(error.retryAt) || null,
+      details: process.env.NODE_ENV === "development" ? error.message : undefined
+    });
   }
 });
 

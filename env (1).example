@@ -17,3 +17,9 @@ NODE_ENV=production
 GOOGLE_CLIENT_ID=your-google-oauth-client-id.apps.googleusercontent.com
 # Generate a random secret of at least 32 characters. Keep it private in Render.
 SESSION_SECRET=replace-with-a-long-random-secret-at-least-32-characters
+
+# Optional Gemini provider (set AI_PROVIDER=gemini to use it)
+AI_PROVIDER=openrouter
+GEMINI_API_KEY=
+GEMINI_MODEL=gemini-3.8-flash
+GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
