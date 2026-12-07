@@ -499,7 +499,7 @@ app.post("/api/auth/mobile-code/exchange", (req, res) => {
 app.get("/api/auth/me", requireUser, (req,res) => {
   res.json({ user: { email:req.user.email, name:req.user.name, picture:req.user.picture } });
 });
-app.post("/api/chats/title", async (req, res) => {
+app.post("/api/chats/title", requireUser, async (req, res) => {
   const userMessage = String(req.body.userMessage || "").trim().slice(0, 1600);
   const assistantReply = String(req.body.assistantReply || "").trim().slice(0, 1600);
   if (!userMessage) return res.status(400).json({ error: "Нет текста для названия чата." });
@@ -594,6 +594,9 @@ app.delete("/api/memory/:id", requireUser, async (req, res) => {
 app.post("/api/chat", async (req, res) => {
   const message = String(req.body.message || "").trim();
   const mode = req.body.mode === "offline" ? "offline" : "online";
+  if (mode !== "offline" && !req.user?.sub) {
+    return res.status(401).json({ error: "Войди через Google, чтобы использовать онлайн-функции Galaxy." });
+  }
   const attachments = Array.isArray(req.body.attachments) ? req.body.attachments : [];
   if (attachments.length > 5) return res.status(400).json({ error: "За одно сообщение можно прикрепить не более 5 файлов." });
   const attachmentBytes = attachments.reduce((sum, file) => sum + (file && typeof file.data === "string" ? file.data.length : 0), 0);
@@ -687,7 +690,7 @@ app.post("/api/chat", async (req, res) => {
 
 
 // Generate text-based source/config/document files. Binary formats need dedicated builders.
-app.post("/api/files/generate", async (req, res) => {
+app.post("/api/files/generate", requireUser, async (req, res) => {
   const prompt = String(req.body.prompt || "").trim();
   const requestedName = String(req.body.filename || "result.txt").trim().slice(0, 100);
   if (!prompt) return res.status(400).json({ error: "Опиши, что должно быть в файле." });
@@ -738,7 +741,7 @@ app.post("/api/files/generate", async (req, res) => {
 });
 
 // Image generation: Cloudflare Workers AI (free daily allocation) or legacy OpenRouter.
-app.post("/api/images/generate", async (req, res) => {
+app.post("/api/images/generate", requireUser, async (req, res) => {
   const prompt = String(req.body.prompt || "").trim();
   if (!prompt) return res.status(400).json({ error: "Опиши изображение." });
   if (prompt.length > 2000) return res.status(400).json({ error: "Описание слишком длинное (максимум 2000 символов)." });
