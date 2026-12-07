@@ -1,5 +1,6 @@
 const $ = id => document.getElementById(id);
 const API_BASE = (window.GALAXY_API_BASE_URL || '').replace(/\/$/, '');
+const GALAXY_KEYS_API_BASE = (window.GALAXY_KEYS_API_BASE_URL || 'https://galaxy-ai-server.onrender.com').replace(/\/$/, '');
 const state = { attachments: [], chats: [], currentChatId: null, recognition: null, token: localStorage.getItem('galaxy.authToken') || '', user: null };
 
 function loadState() { state.chats = []; state.currentChatId = null; }
@@ -161,14 +162,19 @@ $('file-input').addEventListener('change', async event => {
 
 
 let apiProviderName = 'API';
-const supportedProviders = { openrouter: 'OpenRouter', gemini: 'Gemini', groq: 'Groq' };
+const supportedProviders = { openrouter: 'OpenRouter', gemini: 'Gemini', groq: 'Groq', 'galaxy-keys': 'Galaxy Keys' };
 function selectedAIProvider() { return localStorage.getItem('galaxy.aiProvider') || 'openrouter'; }
 function updateProviderSettingStatus(data) {
   const provider = selectedAIProvider();
   const configured = data?.providerConfigured?.[provider];
   const label = supportedProviders[provider] || provider;
   const status = $('provider-setting-status');
-  if (status) status.textContent = configured === false ? `${label}: ключ API ещё не добавлен в Render. Выбор сохранён, но запросы не заработают до настройки ключа.` : `${label} выбран. Переключение применяется к следующим сообщениям.`;
+  if (!status) return;
+  if (provider === 'galaxy-keys') {
+    status.textContent = localStorage.getItem('galaxy.keysApiKey') ? 'Galaxy Keys выбран. Личный ключ сохранён в этом браузере.' : 'Galaxy Keys выбран. Добавь личный ключ в поле ниже.';
+    return;
+  }
+  status.textContent = configured === false ? `${label}: ключ API ещё не добавлен в Render. Выбор сохранён, но запросы не заработают до настройки ключа.` : `${label} выбран. Переключение применяется к следующим сообщениям.`;
 }
 let apiRetryAt = 0;
 let apiCountdownTimer = null;
@@ -201,19 +207,28 @@ function showApiCooldown(retryAt, provider, fallbackMessage = '') {
   else setApiStatus(`${apiProviderName}: ${fallbackMessage || 'лимит или баланс не позволяет выполнить запрос.'} Точное время сброса провайдер не сообщил.`, 'warning');
 }
 async function refreshApiStatus() {
+  const selected = selectedAIProvider();
+  const names = { openrouter: 'OpenRouter', gemini: 'Gemini', groq: 'Groq', 'galaxy-keys': 'Galaxy Keys' };
+  apiProviderName = names[selected] || 'API';
+  if ($('mode').value === 'offline') { updateProviderSettingStatus(); setApiStatus('Офлайн-режим: ответы формируются на устройстве, API не используется.', 'offline'); return; }
+  if (selected === 'galaxy-keys') {
+    updateProviderSettingStatus();
+    if (!localStorage.getItem('galaxy.keysApiKey')) { setApiStatus('Galaxy Keys: сначала добавь личный API-ключ в настройках.', 'warning'); return; }
+    try {
+      const response = await fetch(`${GALAXY_KEYS_API_BASE}/health`);
+      const data = await response.json();
+      if (!response.ok || data.status !== 'ok') throw new Error(data.error || 'Сервер Galaxy Keys недоступен.');
+      setApiStatus('Galaxy Keys подключён. Личный ключ найден; можно отправлять текстовые сообщения.', '');
+    } catch { setApiStatus('Не удалось проверить Galaxy Keys. Проверь сервер и настройки CORS.', 'error'); }
+    return;
+  }
   try {
     const response = await fetch(`${API_BASE}/api/health`), data = await response.json();
-    const names = { openrouter: 'OpenRouter', gemini: 'Gemini', groq: 'Groq' };
-    const selected = selectedAIProvider();
     apiProviderName = names[selected] || names[data.aiProvider] || data.aiProvider || 'API';
     updateProviderSettingStatus(data);
-    if ($('mode').value === 'offline') setApiStatus('Офлайн-режим: ответы формируются на устройстве, API не используется.', 'offline');
-    else if (data.providerConfigured && data.providerConfigured[selected] === false) setApiStatus(`${apiProviderName}: API-ключ не настроен на сервере. Добавь его в Render.`, 'warning');
+    if (data.providerConfigured && data.providerConfigured[selected] === false) setApiStatus(`${apiProviderName}: API-ключ не настроен на сервере. Добавь его в Render.`, 'warning');
     else setApiStatus(`Выбран ${apiProviderName}. При исчерпании лимита здесь появится время ожидания.`, '');
-  } catch {
-    if ($('mode').value === 'offline') setApiStatus('Офлайн-режим: ответы формируются на устройстве, интернет не требуется.', 'offline');
-    else setApiStatus('Сервер API недоступен. Проверь подключение или включи офлайн-режим.', 'error');
-  }
+  } catch { updateProviderSettingStatus(); setApiStatus('Сервер API недоступен. Проверь подключение или включи офлайн-режим.', 'error'); }
 }
 $('mode').addEventListener('change', () => {
   if ($('mode').value === 'offline') setApiStatus('Офлайн-режим: ответы формируются на устройстве, API не используется.', 'offline');
@@ -252,6 +267,17 @@ $('chat-form').addEventListener('submit', async event => {
       data = { reply: attachments.length
         ? 'В офлайн-режиме анализ файлов и изображений недоступен. Переключись в онлайн, чтобы отправить вложения выбранной модели.'
         : localPreparedReply(message), images: [] };
+    } else if (selectedAIProvider() === 'galaxy-keys') {
+      const key = localStorage.getItem('galaxy.keysApiKey');
+      if (!key) throw Object.assign(new Error('Добавь личный ключ Galaxy Keys в Настройки → ИИ и подключение.'), { handled: true });
+      if (attachments.length) throw Object.assign(new Error('Galaxy Keys пока принимает только текстовые сообщения. Удали вложения или выбери OpenRouter, Gemini либо Groq для анализа файлов.'), { handled: true });
+      const response = await fetch(`${GALAXY_KEYS_API_BASE}/api/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': key }, body: JSON.stringify({ message }) });
+      data = await response.json();
+      if (!response.ok) {
+        if (response.status === 429) showApiCooldown(data.retryAt, 'Galaxy Keys', data.error || 'Лимит запросов исчерпан.');
+        else if (response.status === 402) setApiStatus(data.error || 'Galaxy Keys: квота исчерпана.', 'warning');
+        throw Object.assign(new Error(data.error || `Galaxy Keys: ошибка API ${response.status}`), { handled: true });
+      }
     } else {
       const response = await apiFetch(`${API_BASE}/api/chat`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ message: message || 'Проанализируй прикреплённые файлы.', mode:'online', provider:selectedAIProvider(), attachments, useMemory: localStorage.getItem('galaxy.useMemory') !== 'false' }) });
       data = await response.json();
@@ -287,10 +313,25 @@ $('memory-form').addEventListener('submit', async event => { event.preventDefaul
 
 function loadSettings() {
   $('ai-provider-setting').value=selectedAIProvider(); $('theme-setting').value=localStorage.getItem('galaxy.theme')||'dark'; $('accent-setting').value=localStorage.getItem('galaxy.accent')||'purple'; $('speak-setting').checked=localStorage.getItem('galaxy.speak')==='true'; $('memory-setting').checked=localStorage.getItem('galaxy.useMemory')!=='false'; $('default-mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').value=$('default-mode').value; $('recognition-language').value=localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU'; $('voice-rate').value=localStorage.getItem('galaxy.voiceRate')||'1';
+  const keyStatus = $('galaxy-keys-key-status');
+  if (keyStatus) keyStatus.textContent = localStorage.getItem('galaxy.keysApiKey') ? 'Личный ключ сохранён в этом браузере.' : 'Ключ ещё не добавлен.';
+  updateProviderSettingStatus();
   if ('speechSynthesis' in window) { const voices=speechSynthesis.getVoices(); const select=$('voice-setting'); const saved=localStorage.getItem('galaxy.voice')||''; select.innerHTML='<option value="">Системный голос</option>'; voices.forEach(v=>{const option=document.createElement('option');option.value=v.name;option.textContent=`${v.name} (${v.lang})`;select.append(option);}); select.value=saved; }
 }
 function applyAppearance(){ document.body.classList.toggle('light',localStorage.getItem('galaxy.theme')==='light'); document.body.classList.remove('accent-blue','accent-pink','accent-green'); const accent=localStorage.getItem('galaxy.accent'); if(accent&&accent!=='purple')document.body.classList.add(`accent-${accent}`); }
-$('ai-provider-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.aiProvider',e.target.value);refreshApiStatus();}); $('theme-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.theme',e.target.value);applyAppearance();}); $('accent-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.accent',e.target.value);applyAppearance();}); $('speak-setting').addEventListener('change',e=>localStorage.setItem('galaxy.speak',String(e.target.checked))); $('memory-setting').addEventListener('change',e=>localStorage.setItem('galaxy.useMemory',String(e.target.checked))); $('default-mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('mode').value=e.target.value;}); $('mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('default-mode').value=e.target.value;}); $('voice-setting').addEventListener('change',e=>localStorage.setItem('galaxy.voice',e.target.value)); $('recognition-language').addEventListener('change',e=>localStorage.setItem('galaxy.recognitionLanguage',e.target.value)); $('voice-rate').addEventListener('input',e=>localStorage.setItem('galaxy.voiceRate',e.target.value));
+$('ai-provider-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.aiProvider',e.target.value);refreshApiStatus();});
+$('save-galaxy-keys-key').addEventListener('click',()=>{
+  const input = $('galaxy-keys-key');
+  const status = $('galaxy-keys-key-status');
+  const key = input.value.trim();
+  if (!key) { status.textContent = 'Вставь личный ключ Galaxy Keys.'; return; }
+  localStorage.setItem('galaxy.keysApiKey', key);
+  input.value = '';
+  status.textContent = 'Ключ сохранён в этом браузере.';
+  updateProviderSettingStatus();
+  if (selectedAIProvider() === 'galaxy-keys') refreshApiStatus();
+});
+$('theme-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.theme',e.target.value);applyAppearance();}); $('accent-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.accent',e.target.value);applyAppearance();}); $('speak-setting').addEventListener('change',e=>localStorage.setItem('galaxy.speak',String(e.target.checked))); $('memory-setting').addEventListener('change',e=>localStorage.setItem('galaxy.useMemory',String(e.target.checked))); $('default-mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('mode').value=e.target.value;}); $('mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('default-mode').value=e.target.value;}); $('voice-setting').addEventListener('change',e=>localStorage.setItem('galaxy.voice',e.target.value)); $('recognition-language').addEventListener('change',e=>localStorage.setItem('galaxy.recognitionLanguage',e.target.value)); $('voice-rate').addEventListener('input',e=>localStorage.setItem('galaxy.voiceRate',e.target.value));
 function speechPlainText(text) {
   return String(text || '').replace(/```[\s\S]*?```/g, ' Блок кода. ').replace(/`([^`]+)`/g, '$1').replace(/!\[[^\]]*\]\([^)]*\)/g, ' Изображение. ').replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1').replace(/https?:\/\/\S+/g, ' ссылка ').replace(/[#>*_~]/g, '').replace(/\s+/g, ' ').trim();
 }
@@ -478,3 +519,378 @@ function startSnowfall() {
   }
 }
 loadState(); if(!currentChat())newChat(); else {renderChat();renderHistory();} applyAppearance(); startSnowfall(); checkServer(); refreshApiStatus(); initAccount();
+// Hub and seasonal quest are stored locally.
+const HUB_KEY = 'galaxy.hub.v1';
+const TREE_KEY = 'galaxy.treeQuest.2026.v1';
+
+const questItems = [
+  ['Первое знакомство','Поздоровайся с Galaxy и расскажи, чем хочешь заняться в декабре.','Игрушка-звезда'],
+  ['Идея дня','Попроси Galaxy придумать три идеи для небольшого проекта.','Золотой шар'],
+  ['Новая заметка','Создай в Galaxy Hub заметку с одной интересной идеей.','Снежинка'],
+  ['Проверка знаний','Попроси Galaxy объяснить тебе что-нибудь новое простыми словами.','Красный шар'],
+  ['Мини-план','Составь с Galaxy план на завтра из трёх дел.','Гирлянда'],
+  ['Творческий день','Попроси Galaxy придумать короткую зимнюю историю.','Колокольчик'],
+  ['Проект недели','Добавь один свой проект в Galaxy Hub.','Синий шар'],
+  ['Полезный вопрос','Задай Galaxy вопрос о теме, которую давно хотел понять.','Леденец'],
+  ['Порядок в делах','Добавь задачу в Hub и отметь её выполненной.','Золотая звезда'],
+  ['Новый навык','Попроси Galaxy подсказать один навык, который можно изучить.','Снежный шар'],
+  ['День творчества','Попроси Galaxy помочь придумать дизайн или персонажа.','Розовый шар'],
+  ['Маленькая цель','Запиши в заметки одну цель на эту неделю.','Фонарик'],
+  ['Поищи решение','Расскажи Galaxy о небольшой проблеме и попроси план решения.','Зелёный шар'],
+  ['Время для идей','Попроси Galaxy придумать название для вымышленного приложения.','Бант'],
+  ['Улучши проект','Выбери проект в Hub и добавь к нему следующую задачу.','Звёздная игрушка'],
+  ['Узнай новое','Попроси Galaxy рассказать интересный факт о космосе или технологиях.','Сосулька'],
+  ['Подведи итог','Расскажи Galaxy, что получилось у тебя за последние дни.','Серебряный шар'],
+  ['План на выходные','Составь с Galaxy спокойный план интересных занятий.','Мини-подарок'],
+  ['Сохрани важное','Добавь в Hub заметку с тем, что не хочешь забыть.','Снежный колокольчик'],
+  ['Попробуй иначе','Попроси Galaxy предложить другой способ решения знакомой задачи.','Фиолетовый шар'],
+  ['День благодарности','Напиши Galaxy, какая его функция оказалась полезной.','Светящаяся звезда'],
+  ['Новая задача','Добавь в Hub задачу для одного из своих проектов.','Конфета'],
+  ['Твои итоги','Попроси Galaxy помочь подвести итоги декабря.','Большой шар'],
+  ['Финал праздника','Поблагодари Galaxy и выбери украшение для верхушки ёлки.','Праздничная звезда']
+];
+
+function readHub() {
+  try {
+    return JSON.parse(localStorage.getItem(HUB_KEY)) || {
+      projects: [], tasks: [], notes: [], favorites: []
+    };
+  } catch {
+    return { projects: [], tasks: [], notes: [], favorites: [] };
+  }
+}
+
+function writeHub(data) {
+  localStorage.setItem(HUB_KEY, JSON.stringify(data));
+}
+
+function hubEntry(title, detail = '', actions = []) {
+  const row = document.createElement('div');
+  row.className = 'hub-entry';
+
+  const main = document.createElement('div');
+  main.className = 'hub-entry-main';
+
+  const strong = document.createElement('strong');
+  strong.textContent = title;
+  main.append(strong);
+
+  if (detail) {
+    const small = document.createElement('small');
+    small.textContent = detail;
+    main.append(small);
+  }
+
+  row.append(main);
+
+  actions.forEach(({ label, run }) => {
+    const button = document.createElement('button');
+    button.textContent = label;
+    button.addEventListener('click', run);
+    row.append(button);
+  });
+
+  return row;
+}
+
+function fillHubList(id, items, empty, make) {
+  const box = $(id);
+  box.innerHTML = '';
+
+  if (!items.length) {
+    const element = document.createElement('div');
+    element.className = 'hub-empty';
+    element.textContent = empty;
+    box.append(element);
+    return;
+  }
+
+  items.forEach(item => box.append(make(item)));
+}
+
+function renderHub() {
+  const data = readHub();
+  const done = data.tasks.filter(item => item.done).length;
+
+  $('hub-stats').innerHTML = `
+    <div class="hub-stat"><strong>${data.projects.length}</strong><span>Проектов</span></div>
+    <div class="hub-stat"><strong>${done}/${data.tasks.length}</strong><span>Задач выполнено</span></div>
+    <div class="hub-stat"><strong>${data.notes.length}</strong><span>Заметок</span></div>
+  `;
+
+  fillHubList('hub-projects', data.projects, 'Пока нет проектов. Создай первый!',
+    item => hubEntry(item.title, item.description, [{
+      label: 'Удалить',
+      run: () => {
+        const current = readHub();
+        current.projects = current.projects.filter(x => x.id !== item.id);
+        writeHub(current);
+        renderHub();
+      }
+    }])
+  );
+
+  fillHubList('hub-tasks', data.tasks, 'Задач пока нет.',
+    item => hubEntry(item.title, item.done ? 'Выполнено' : 'В процессе', [
+      {
+        label: item.done ? '↶' : '✓',
+        run: () => {
+          const current = readHub();
+          const task = current.tasks.find(x => x.id === item.id);
+          if (task) task.done = !task.done;
+          writeHub(current);
+          renderHub();
+        }
+      },
+      {
+        label: '×',
+        run: () => {
+          const current = readHub();
+          current.tasks = current.tasks.filter(x => x.id !== item.id);
+          writeHub(current);
+          renderHub();
+        }
+      }
+    ])
+  );
+
+  fillHubList('hub-notes', data.notes, 'Заметок пока нет.',
+    item => hubEntry(item.title, item.body, [{
+      label: 'Удалить',
+      run: () => {
+        const current = readHub();
+        current.notes = current.notes.filter(x => x.id !== item.id);
+        writeHub(current);
+        renderHub();
+      }
+    }])
+  );
+
+  fillHubList('hub-favorites', data.favorites, 'Пока ничего не закреплено.',
+    item => hubEntry(item.title, item.body, [{
+      label: 'Убрать',
+      run: () => {
+        const current = readHub();
+        current.favorites = current.favorites.filter(x => x.id !== item.id);
+        writeHub(current);
+        renderHub();
+      }
+    }])
+  );
+}
+
+function addHubItem(kind) {
+  const title = prompt(
+    kind === 'projects' ? 'Название проекта' :
+    kind === 'tasks' ? 'Текст задачи' : 'Заголовок заметки'
+  );
+
+  if (!title?.trim()) return;
+
+  const data = readHub();
+  const item = { id: makeId(), title: title.trim().slice(0, 100) };
+
+  if (kind === 'projects') {
+    item.description = (prompt('Краткое описание проекта') || '').slice(0, 300);
+  }
+
+  if (kind === 'notes') {
+    item.body = (prompt('Текст заметки') || '').slice(0, 2000);
+  }
+
+  if (kind === 'tasks') item.done = false;
+
+  data[kind].unshift(item);
+  writeHub(data);
+  renderHub();
+}
+
+$('add-project').addEventListener('click', () => addHubItem('projects'));
+$('add-task').addEventListener('click', () => addHubItem('tasks'));
+$('add-note').addEventListener('click', () => addHubItem('notes'));
+
+$('add-favorite').addEventListener('click', () => {
+  const title = prompt('Что сохранить в избранное?');
+  if (!title?.trim()) return;
+
+  const body = prompt('Комментарий или ссылка (необязательно)') || '';
+  const data = readHub();
+
+  data.favorites.unshift({
+    id: makeId(),
+    title: title.trim().slice(0, 100),
+    body: body.slice(0, 500)
+  });
+
+  writeHub(data);
+  renderHub();
+});
+
+$('continue-work').addEventListener('click', () => {
+  showPage('chat');
+  $('message-input').value =
+    'Давай продолжим работу над моими проектами. Помоги определить следующий шаг.';
+  $('message-input').focus();
+});
+
+const questStartDate = new Date(2026, 11, 7);
+
+function localDay(date) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+function questState() {
+  try {
+    return JSON.parse(localStorage.getItem(TREE_KEY)) || {
+      completed: [],
+      started: []
+    };
+  } catch {
+    return { completed: [], started: [] };
+  }
+}
+
+function renderTreeQuest() {
+  const now = localDay(new Date());
+  const start = localDay(questStartDate);
+  const day = Math.floor((now - start) / 86400000);
+  const active = Math.max(0, Math.min(23, day));
+  const data = questState();
+  const quest = questItems[active];
+
+  const date = new Date(2026, 11, 7 + active);
+
+  $('quest-date').textContent =
+    date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+
+  $('quest-title').textContent = quest[0];
+  $('quest-description').textContent = quest[1];
+  $('quest-reward').textContent = `Награда: ${quest[2]} ✨`;
+
+  const inPeriod = day >= 0 && day < 24;
+  const done = data.completed.includes(active);
+
+  $('quest-start').disabled = !inPeriod || done;
+  $('quest-start').textContent = done
+    ? 'Задание выполнено'
+    : data.started.includes(active)
+      ? 'Продолжить в чате'
+      : 'Начать задание';
+
+  $('quest-complete').disabled =
+    !inPeriod || done || !data.started.includes(active);
+
+  $('quest-foot').textContent = done
+    ? 'Украшение добавлено на ёлку. Возвращайся за следующим заданием завтра.'
+    : !inPeriod
+      ? (day < 0 ? 'Задания начнутся 7 декабря.' : 'Все 24 задания завершены!')
+      : 'Нажми «Начать задание», выполни его с Galaxy, затем подтверди выполнение.';
+
+  const ornaments = $('tree-ornaments');
+  ornaments.innerHTML = '';
+
+  data.completed.forEach(() => {
+    const ornament = document.createElement('i');
+    ornament.className = 'tree-bauble';
+    ornaments.append(ornament);
+  });
+
+  $('tree-progress').textContent =
+    `${data.completed.length} из 24 украшений`;
+
+  const calendar = $('quest-calendar');
+  calendar.innerHTML = '';
+
+  questItems.forEach((item, index) => {
+    const button = document.createElement('div');
+    button.className = 'quest-day' +
+      (data.completed.includes(index) ? ' done' : '') +
+      (index === active && inPeriod ? ' today' : '') +
+      (index > day ? ' locked' : '');
+
+    button.innerHTML = `
+      <strong>${7 + index}</strong>
+      ${data.completed.includes(index) ? '✓' : index > day ? '🔒' : 'День'}
+    `;
+
+    calendar.append(button);
+  });
+}
+
+$('quest-start').addEventListener('click', () => {
+  const now = localDay(new Date());
+  const day = Math.floor((now - localDay(questStartDate)) / 86400000);
+
+  if (day < 0 || day > 23) return;
+
+  const data = questState();
+
+  if (!data.started.includes(day)) data.started.push(day);
+
+  localStorage.setItem(TREE_KEY, JSON.stringify(data));
+
+  showPage('chat');
+  $('message-input').value = questItems[day][1];
+  $('message-input').focus();
+
+  renderTreeQuest();
+});
+
+$('quest-complete').addEventListener('click', () => {
+  const day = Math.floor(
+    (localDay(new Date()) - localDay(questStartDate)) / 86400000
+  );
+
+  const data = questState();
+
+  if (
+    day < 0 ||
+    day > 23 ||
+    !data.started.includes(day) ||
+    data.completed.includes(day)
+  ) return;
+
+  data.completed.push(day);
+  localStorage.setItem(TREE_KEY, JSON.stringify(data));
+
+  renderTreeQuest();
+});
+
+function startSnowfall() {
+  const layer = $('snow-layer');
+
+  if (!layer || layer.childElementCount) return;
+
+  const count = window.matchMedia('(max-width: 760px)').matches ? 24 : 38;
+
+  for (let i = 0; i < count; i++) {
+    const flake = document.createElement('span');
+
+    flake.className = 'snowflake';
+    flake.textContent = '❄';
+    flake.style.left = `${Math.random() * 100}%`;
+    flake.style.fontSize = `${8 + Math.random() * 12}px`;
+    flake.style.opacity = `${0.25 + Math.random() * 0.55}`;
+    flake.style.animationDuration = `${9 + Math.random() * 13}s`;
+    flake.style.animationDelay = `${-Math.random() * 20}s`;
+    flake.style.setProperty('--snow-drift', `${-45 + Math.random() * 90}px`);
+
+    layer.append(flake);
+  }
+}
+
+// Запуск Galaxy
+loadState();
+
+if (!currentChat()) {
+  newChat();
+} else {
+  renderChat();
+  renderHistory();
+}
+
+applyAppearance();
+startSnowfall();
+checkServer();
+refreshApiStatus();
+initAccount();
