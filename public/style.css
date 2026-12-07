@@ -13,3 +13,27 @@ body.light{color-scheme:light;--bg:#f5f2fa;--panel:#fff;--panel2:#f1ebfa;--line:
 
 .account-button{border:1px solid var(--border,rgba(255,255,255,.12));background:rgba(153,110,255,.14);color:var(--text,#fff);border-radius:999px;padding:10px 16px;font-weight:650;cursor:pointer;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .account-card{text-align:center;position:relative;max-width:420px}.account-card .welcome-orb{margin:0 auto 12px}.account-card p{color:var(--muted,#aaa);line-height:1.55}.account-close{position:absolute;right:12px;top:12px}.account-card #google-signin{display:flex;justify-content:center;margin:20px 0 14px;min-height:42px}#account-status{color:var(--muted,#aaa);font-size:13px;margin-top:10px}
+
+/* Image generation progress */
+.image-progress{width:min(100%,520px);margin-top:13px;padding:12px 13px;border:1px solid var(--line);border-radius:12px;background:#100d17}
+.image-progress-top{display:flex;justify-content:space-between;gap:12px;align-items:center;font-size:12px;color:#d8c9ed}
+.image-progress-value{font-variant-numeric:tabular-nums;color:var(--purple2);font-weight:700}
+.image-progress-track{height:7px;margin-top:10px;overflow:hidden;border-radius:20px;background:#30263d}
+.image-progress-fill{height:100%;width:5%;border-radius:20px;background:linear-gradient(90deg,#7950c7,#c5a8ff);transition:width .5s ease}
+.image-progress-note{margin-top:7px;color:var(--soft);font-size:10px}
+.image-progress-error .image-progress-value,.image-progress-error .image-progress-stage{color:#f0a0a0}
+.image-progress-error .image-progress-fill{background:#c65c68}
+
+
+/* Galaxy winter snowfall and assistant response animation */
+.snow-layer{position:fixed;inset:0;z-index:40;overflow:hidden;pointer-events:none;contain:strict}
+.snowflake{position:absolute;top:-28px;color:#fff;text-shadow:0 0 7px rgba(210,225,255,.75);user-select:none;animation:snowFall linear infinite;will-change:transform}
+@keyframes snowFall{0%{transform:translate3d(0,-30px,0) rotate(0deg)}50%{transform:translate3d(var(--snow-drift),50vh,0) rotate(180deg)}100%{transform:translate3d(0,105vh,0) rotate(360deg)}}
+.thinking-bubble .bubble-content{display:flex;align-items:center;gap:9px;min-height:24px}
+.thinking-label{background:linear-gradient(90deg,var(--text) 20%,#c8a7ff 45%,var(--text) 70%);background-size:220% 100%;color:transparent;background-clip:text;-webkit-background-clip:text;animation:thinkingShimmer 1.8s linear infinite}
+.thinking-dots{display:inline-flex;align-items:center;gap:4px}
+.thinking-dots i{width:5px;height:5px;border-radius:50%;background:var(--purple2);animation:thinkingDot 1.05s ease-in-out infinite}
+.thinking-dots i:nth-child(2){animation-delay:.15s}.thinking-dots i:nth-child(3){animation-delay:.3s}
+@keyframes thinkingDot{0%,60%,100%{opacity:.3;transform:translateY(0)}30%{opacity:1;transform:translateY(-4px)}}
+@keyframes thinkingShimmer{to{background-position:-220% 0}}
+@media(prefers-reduced-motion:reduce){.snowflake,.thinking-label,.thinking-dots i{animation:none!important}.snowflake{display:none}}

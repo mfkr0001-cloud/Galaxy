@@ -90,6 +90,13 @@ function renderMessage(role, text, images = []) {
   if (role === 'assistant' && text) { const speak = document.createElement('button'); speak.type = 'button'; speak.className = 'icon-action'; speak.title = 'Озвучить ответ'; speak.setAttribute('aria-label', 'Озвучить ответ'); speak.innerHTML = iconSvg('speaker'); speak.addEventListener('click', () => speakText(text)); actions.append(speak); }
   bubble.append(actions); messages.append(bubble); messages.scrollTop = messages.scrollHeight; return bubble;
 }
+function renderThinkingMessage() {
+  const bubble = renderMessage('assistant', '');
+  bubble.classList.add('thinking-bubble');
+  const content = bubble.querySelector('.bubble-content');
+  content.innerHTML = '<span class="thinking-label">Galaxy думает</span><span class="thinking-dots" aria-label="Ожидание"><i></i><i></i><i></i></span>';
+  return bubble;
+}
 function addToChat(role, text, images = []) {
   const chat = currentChat(); if (!chat) return;
   chat.messages.push({ role, text, images }); if (chat.title === 'Новый чат' && role === 'user') chat.title = text.slice(0, 42) || 'Новый чат';
@@ -159,16 +166,17 @@ $('chat-form').addEventListener('submit', async event => {
   const attachments = state.attachments.splice(0); updateAttachmentPreview(); input.value = '';
   const attachmentNames = attachments.map(a => a.name).join(', ');
   addToChat('user', `${message}${attachmentNames ? `\n\nФайлы: ${attachmentNames}` : ''}`);
-  const pending = renderMessage('assistant','Galaxy думает…'); const button = $('send-button'); button.disabled = true;
+  const pending = renderThinkingMessage(); const button = $('send-button'); button.disabled = true;
   try {
     const response = await apiFetch(`${API_BASE}/api/chat`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ message: message || 'Проанализируй прикреплённые файлы.', mode:$('mode').value, attachments, useMemory: localStorage.getItem('galaxy.useMemory') !== 'false' }) });
     const data = await response.json();
+    pending.classList.remove('thinking-bubble');
     pending.querySelector('.bubble-content').innerHTML = markdownToHtml(data.reply || data.error || 'Неизвестная ошибка.');
     const images = (data.images || []).map(item => item.url || (item.b64 ? `data:image/png;base64,${item.b64}` : '')).filter(Boolean);
     images.forEach(src => { const img = document.createElement('img'); img.className='bubble-image'; img.src=src; img.alt='Изображение из ответа'; pending.append(img); });
     const chat = currentChat(); if (chat) { chat.messages.push({ role:'assistant', text:data.reply || data.error || '', images }); saveState(); }
     if (localStorage.getItem('galaxy.speak') === 'true' && data.reply) speakText(data.reply);
-  } catch { pending.querySelector('.bubble-content').textContent = 'Не удалось связаться с сервером Galaxy.'; }
+  } catch { pending.classList.remove('thinking-bubble'); pending.querySelector('.bubble-content').textContent = 'Не удалось связаться с сервером Galaxy.'; }
   finally { button.disabled = false; $('messages').scrollTop = $('messages').scrollHeight; }
 });
 $('message-input').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); $('chat-form').requestSubmit(); } });
@@ -209,7 +217,78 @@ if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged=()=>{if(!$('set
 $('voice-input').innerHTML = iconSvg('mic'); $('voice-input').title = 'Голосовой ввод'; $('voice-input').setAttribute('aria-label', 'Голосовой ввод'); $('voice-input').addEventListener('click',()=>{ const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition; if(!SpeechRecognition){alert('Голосовой ввод не поддерживается этим браузером.');return;} if(state.recognition){state.recognition.stop();state.recognition=null;$('voice-input').classList.remove('recording');return;} const recognition=new SpeechRecognition();state.recognition=recognition;$('voice-input').classList.add('recording');recognition.lang=localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU';recognition.interimResults=false;recognition.onresult=e=>{$('message-input').value+=($('message-input').value?' ':'')+e.results[0][0].transcript;};recognition.onerror=()=>alert('Не удалось распознать речь.');recognition.onend=()=>{state.recognition=null;$('voice-input').classList.remove('recording');};recognition.start(); });
 
 $('image-tool').addEventListener('click',()=>{$('image-modal').classList.remove('hidden');$('image-prompt').focus();}); $('close-image-modal').addEventListener('click',()=>$('image-modal').classList.add('hidden')); $('image-modal').addEventListener('click',e=>{if(e.target===$('image-modal'))$('image-modal').classList.add('hidden');});
-$('generate-image').addEventListener('click',async()=>{ const prompt=$('image-prompt').value.trim(); if(!prompt){$('image-status').textContent='Сначала опиши изображение.';return;} const button=$('generate-image');button.disabled=true;$('image-status').textContent='Создаю изображение…'; try{const response=await apiFetch(`${API_BASE}/api/images/generate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Ошибка генерации.');const src=data.url||(data.b64?`data:${data.mimeType||'image/png'};base64,${data.b64}`:'');if(!src)throw new Error('Модель не вернула изображение.');if(!currentChat())newChat();addToChat('user',`Создать изображение: ${prompt}`);const bubble=renderMessage('assistant','Готово. Вот созданное изображение:',[src]);const chat=currentChat();chat.messages.push({role:'assistant',text:'Готово. Вот созданное изображение:',images:[src]});saveState();$('image-modal').classList.add('hidden');$('image-status').textContent='';}catch(error){$('image-status').textContent=error.message;}finally{button.disabled=false;} });
+$('generate-image').addEventListener('click',async()=>{
+  const prompt=$('image-prompt').value.trim();
+  if(!prompt){$('image-status').textContent='Сначала опиши изображение.';return;}
+  const button=$('generate-image');
+  button.disabled=true;
+  $('image-status').textContent='Создаю изображение…';
+  if(!currentChat())newChat();
+  addToChat('user',`Создать изображение: ${prompt}`);
+  const bubble=renderMessage('assistant','Создаю изображение…');
+  const content=bubble.querySelector('.bubble-content');
+  const progress=document.createElement('div');
+  progress.className='image-progress';
+  progress.innerHTML='<div class="image-progress-top"><span class="image-progress-stage">Подготавливаю описание</span><span class="image-progress-value">5%</span></div><div class="image-progress-track"><div class="image-progress-fill"></div></div><div class="image-progress-note">Процент показывает примерный этап обработки</div>';
+  content.after(progress);
+  const stage=progress.querySelector('.image-progress-stage');
+  const value=progress.querySelector('.image-progress-value');
+  const fill=progress.querySelector('.image-progress-fill');
+  let percent=5;
+  const updateProgress=(next,label)=>{
+    percent=Math.max(percent,Math.min(92,next));
+    value.textContent=`${percent}%`;
+    fill.style.width=`${percent}%`;
+    stage.textContent=label;
+  };
+  const progressTimer=setInterval(()=>{
+    if(percent<28) updateProgress(28,'Передаю описание модели');
+    else if(percent<57) updateProgress(57,'Модель создаёт изображение');
+    else if(percent<82) updateProgress(82,'Обрабатываю результат');
+  },4500);
+  try{
+    $('image-modal').classList.add('hidden');
+    const response=await apiFetch(`${API_BASE}/api/images/generate`,{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({prompt})
+    });
+    const data=await response.json();
+    if(!response.ok)throw new Error(data.error||'Ошибка генерации.');
+    const src=data.url||(data.b64?`data:${data.mimeType||'image/png'};base64,${data.b64}`:'');
+    if(!src)throw new Error('Модель не вернула изображение.');
+    clearInterval(progressTimer);
+    updateProgress(100,'Изображение готово');
+    value.textContent='100%';
+    content.textContent='Готово! Вот созданное изображение:';
+    const img=document.createElement('img');
+    img.className='bubble-image';
+    img.alt=`Созданное изображение по запросу: ${prompt.slice(0,120)}`;
+    img.src=src;
+    bubble.append(img);
+    const chat=currentChat();
+    if(chat){
+      chat.messages.push({role:'assistant',text:'Готово! Вот созданное изображение:',images:[src]});
+      saveState();
+    }
+  }catch(error){
+    clearInterval(progressTimer);
+    progress.classList.add('image-progress-error');
+    stage.textContent='Не удалось создать изображение';
+    value.textContent='Ошибка';
+    fill.style.width=`${percent}%`;
+    content.textContent=`Ошибка генерации: ${error.message}`;
+    const chat=currentChat();
+    if(chat){
+      chat.messages.push({role:'assistant',text:`Ошибка генерации: ${error.message}`,images:[]});
+      saveState();
+    }
+  }finally{
+    clearInterval(progressTimer);
+    button.disabled=false;
+    $('image-status').textContent='';
+  }
+});
 
 // File Studio: ask the configured text model to create a file and download it locally.
 $('file-create-tool').addEventListener('click',()=>{$('file-modal').classList.remove('hidden');$('file-prompt').focus();});
@@ -235,4 +314,20 @@ $('generate-file').addEventListener('click',async()=>{
 });
 
 async function checkServer(){try{const response=await fetch(`${API_BASE}/api/health`);const data=await response.json();$('connection-label').textContent=data.status==='running'?'Сервер подключён':'Сервер недоступен';$('server-info').textContent=data.status==='running'?'Подключён':'Недоступен';$('server-info').style.color=data.status==='running'?'#a8e0bd':'#e6a0a0';}catch{$('connection-label').textContent='Нет подключения';$('server-info').textContent='Недоступен';$('server-info').style.color='#e6a0a0';}}
-loadState(); if(!currentChat())newChat(); else {renderChat();renderHistory();} applyAppearance(); checkServer(); initAccount();
+function startSnowfall() {
+  const layer = $('snow-layer');
+  if (!layer || layer.childElementCount) return;
+  const count = window.matchMedia('(max-width: 760px)').matches ? 24 : 38;
+  for (let i = 0; i < count; i++) {
+    const flake = document.createElement('span');
+    flake.className = 'snowflake'; flake.textContent = '❄';
+    flake.style.left = `${Math.random() * 100}%`;
+    flake.style.fontSize = `${8 + Math.random() * 12}px`;
+    flake.style.opacity = `${0.25 + Math.random() * 0.55}`;
+    flake.style.animationDuration = `${9 + Math.random() * 13}s`;
+    flake.style.animationDelay = `${-Math.random() * 20}s`;
+    flake.style.setProperty('--snow-drift', `${-45 + Math.random() * 90}px`);
+    layer.append(flake);
+  }
+}
+loadState(); if(!currentChat())newChat(); else {renderChat();renderHistory();} applyAppearance(); startSnowfall(); checkServer(); initAccount();

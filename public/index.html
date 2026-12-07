@@ -20,7 +20,7 @@
     <button class="nav" data-page="settings"><span class="nav-icon">⚙</span> Настройки</button>
     <div class="history-heading">НЕДАВНИЕ ЧАТЫ</div>
     <div id="chat-history" class="chat-history"><div class="history-empty">Здесь появятся разговоры</div></div>
-    <div class="sidebar-bottom"><div class="status"><i></i><span id="connection-label">Проверка сервера…</span></div><small>Galaxy 0.4</small></div>
+    <div class="sidebar-bottom"><div class="status"><i></i><span id="connection-label">Проверка сервера…</span></div><small>Galaxy 1.1.0</small></div>
   </aside>
   <div class="sidebar-scrim" id="sidebar-scrim"></div>
 
@@ -61,6 +61,7 @@
     <div id="image-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="image-modal-title"><div class="modal-card"><div class="modal-head"><div><span class="eyebrow">IMAGE STUDIO</span><h2 id="image-modal-title">Создать изображение</h2></div><button class="icon-btn" id="close-image-modal" aria-label="Закрыть">×</button></div><p class="modal-description">Опиши изображение, которое хочешь получить. Для генерации нужна подключённая модель изображений на сервере.</p><textarea id="image-prompt" rows="4" maxlength="2000" placeholder="Например: космический город в фиолетовых оттенках, цифровая иллюстрация…"></textarea><div class="modal-actions"><span id="image-status"></span><button class="primary-btn" id="generate-image" type="button">Создать</button></div></div></div>
   </main>
 </div>
+<div id="snow-layer" class="snow-layer" aria-hidden="true"></div>
 
 <div id="account-modal" class="modal hidden" role="dialog" aria-modal="true">
   <div class="modal-card account-card">
