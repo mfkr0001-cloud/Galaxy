@@ -32,7 +32,7 @@ async function loadAccountChats() {
   const data=await response.json(); state.chats=Array.isArray(data.chats)?data.chats:[]; state.currentChatId=state.chats[0]?.id||null;
   if(!currentChat()) newChat(); renderChat(); renderHistory();
 }
-function updateAccountUI() { $('account-button').textContent=state.user?(state.user.name||state.user.email):'Войти'; $('sign-out').classList.toggle('hidden',!state.user); }
+function updateAccountUI() { refreshGalaxyKeysStatus(); $('account-button').textContent=state.user?(state.user.name||state.user.email):'Войти'; $('sign-out').classList.toggle('hidden',!state.user); }
 function setupGoogleButton() {
   const clientId=window.GALAXY_GOOGLE_CLIENT_ID;
   if(!clientId||clientId.includes('PASTE_')) { $('account-status').textContent='Добавь Google Client ID в public/config.js.'; return; }
@@ -161,14 +161,15 @@ $('file-input').addEventListener('change', async event => {
 
 
 let apiProviderName = 'API';
-const supportedProviders = { openrouter: 'OpenRouter', gemini: 'Gemini', groq: 'Groq' };
+const supportedProviders = { openrouter: 'OpenRouter', gemini: 'Gemini', groq: 'Groq', 'galaxy-keys': 'Galaxy Keys' };
 function selectedAIProvider() { return localStorage.getItem('galaxy.aiProvider') || 'openrouter'; }
 function updateProviderSettingStatus(data) {
   const provider = selectedAIProvider();
   const configured = data?.providerConfigured?.[provider];
   const label = supportedProviders[provider] || provider;
   const status = $('provider-setting-status');
-  if (status) status.textContent = configured === false ? `${label}: ключ API ещё не добавлен в Render. Выбор сохранён, но запросы не заработают до настройки ключа.` : `${label} выбран. Переключение применяется к следующим сообщениям.`;
+  if (status && provider === 'galaxy-keys') status.textContent = configured === false ? 'Galaxy Keys: сервер не умеет хранить ключи (не задан GALAXY_KEYS_ENCRYPTION_SECRET в Render).' : 'Galaxy Keys выбран. Нужны вход через Google и личный ключ — добавь его ниже.';
+  else if (status) status.textContent = configured === false ? `${label}: ключ API ещё не добавлен в Render. Выбор сохранён, но запросы не заработают до настройки ключа.` : `${label} выбран. Переключение применяется к следующим сообщениям.`;
 }
 let apiRetryAt = 0;
 let apiCountdownTimer = null;
@@ -258,6 +259,83 @@ function checkBothServers() {
   ]);
 }
 
+
+// ===== Личный ключ Galaxy Keys: статус берётся с сервера Galaxy, ключ в браузере не хранится =====
+const GALAXY_KEYS_TIMEOUT_MS = 25000;
+function galaxyKeysStatusText(data) {
+  const hint = data && data.hint ? ` (${data.hint})` : '';
+  switch (data && data.status) {
+    case 'not_configured': return { text: 'Ключ не добавлен.', type: '' };
+    case 'connected': return { text: `Ключ подключён${hint}.`, type: 'ok' };
+    case 'limit': return { text: `Ключ подключён${hint}, но лимит запросов Galaxy Keys исчерпан.`, type: 'warning' };
+    case 'invalid': return { text: `Ошибка авторизации: Galaxy Keys не принял ключ${hint}. Добавь новый ключ.`, type: 'error' };
+    case 'unavailable': return { text: `Ключ сохранён${hint}, но сервер Galaxy Keys сейчас недоступен — статус не проверен.`, type: 'warning' };
+    case 'disabled': return { text: 'Хранение ключей не настроено на сервере (нужна переменная GALAXY_KEYS_ENCRYPTION_SECRET в Render).', type: 'error' };
+    case 'login_required': return { text: 'Войди через Google, чтобы добавить личный ключ.', type: '' };
+    default:
+      return { text: data && data.reason === 'decrypt' ? 'Ошибка проверки: сохранённый ключ не удалось прочитать. Добавь его заново.' : 'Ошибка проверки ключа. Попробуй позже.', type: 'error' };
+  }
+}
+function showGalaxyKeysStatus(data) {
+  const el = $('galaxy-keys-key-status');
+  const view = galaxyKeysStatusText(data);
+  if (el) { el.textContent = view.text; el.dataset.state = view.type || (data && data.status) || ''; }
+  return data;
+}
+let galaxyKeysRun = 0;
+async function refreshGalaxyKeysStatus({ verify = false } = {}) {
+  const run = ++galaxyKeysRun;
+  if (!state.token) return showGalaxyKeysStatus({ status: 'login_required' });
+  const el = $('galaxy-keys-key-status');
+  if (el && verify) el.textContent = 'Проверяю ключ…';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GALAXY_KEYS_TIMEOUT_MS);
+  let data;
+  try {
+    const response = await apiFetch(`${API_BASE}/api/galaxy-keys/status${verify ? '?verify=1' : ''}`, { signal: controller.signal, cache: 'no-store' });
+    data = await response.json();
+    if (response.status === 401) data = { status: 'login_required' };
+    else if (!response.ok) data = { status: 'error' };
+  } catch {
+    data = { status: 'error' };
+  } finally {
+    clearTimeout(timer);
+  }
+  if (run !== galaxyKeysRun) return data; // пришёл более новый запрос
+  return showGalaxyKeysStatus(data);
+}
+async function saveGalaxyKeysKey() {
+  const input = $('galaxy-keys-key'), button = $('save-galaxy-keys-key'), el = $('galaxy-keys-key-status');
+  if (!input || !button) return;
+  const key = input.value.trim();
+  if (!state.token) return showGalaxyKeysStatus({ status: 'login_required' });
+  if (!key) { if (el) { el.textContent = 'Вставь ключ Galaxy Keys (Galaxy_…AI).'; el.dataset.state = 'error'; } return; }
+  button.disabled = true;
+  if (el) { el.textContent = 'Проверяю и сохраняю ключ…'; el.dataset.state = ''; }
+  input.value = ''; // секрет не остаётся в поле ввода
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GALAXY_KEYS_TIMEOUT_MS);
+  try {
+    const response = await apiFetch(`${API_BASE}/api/galaxy-keys/key`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }), signal: controller.signal });
+    let data = null;
+    try { data = await response.json(); } catch { data = null; }
+    if (response.ok) {
+      // Ответ PUT — это результат реальной проверки на Galaxy Keys; но показываем состояние, прочитанное с сервера заново.
+      await refreshGalaxyKeysStatus();
+    } else if (el) {
+      el.textContent = (data && data.error) || 'Ошибка проверки: не удалось сохранить ключ.';
+      el.dataset.state = 'error';
+    }
+  } catch {
+    if (el) { el.textContent = 'Ошибка проверки: нет связи с сервером Galaxy. Ключ не сохранён.'; el.dataset.state = 'error'; }
+  } finally {
+    clearTimeout(timer);
+    button.disabled = false;
+    refreshApiStatus();
+  }
+}
+$('save-galaxy-keys-key')?.addEventListener('click', saveGalaxyKeysKey);
+
 let apiStatusRun = 0;
 async function refreshApiStatus() {
   const run = ++apiStatusRun;
@@ -276,12 +354,18 @@ async function refreshApiStatus() {
 
   if (main.status === 'fulfilled') {
     const data = main.value || {};
-    const names = { openrouter: 'OpenRouter', gemini: 'Gemini', groq: 'Groq' };
+    const names = { openrouter: 'OpenRouter', gemini: 'Gemini', groq: 'Groq', 'galaxy-keys': 'Galaxy Keys' };
     const selected = selectedAIProvider();
     apiProviderName = names[selected] || names[data.aiProvider] || data.aiProvider || 'API';
     updateProviderSettingStatus(data);
     let text, type;
     if (offline) { text = 'Офлайн-режим: ответы формируются на устройстве, API не используется.'; type = 'offline'; }
+    else if (selected === 'galaxy-keys') {
+      const keyState = data.providerConfigured && data.providerConfigured['galaxy-keys'] === false ? { status: 'disabled' } : await refreshGalaxyKeysStatus();
+      if (run !== apiStatusRun) return;
+      const view = galaxyKeysStatusText(keyState);
+      text = `Galaxy Keys: ${view.text}`; type = view.type === 'ok' ? '' : (view.type || 'warning');
+    }
     else if (data.providerConfigured && data.providerConfigured[selected] === false) { text = `${apiProviderName}: API-ключ не настроен на сервере. Добавь его в Render.`; type = 'warning'; }
     else { text = `Выбран ${apiProviderName}. При исчерпании лимита здесь появится время ожидания.`; type = ''; }
     if (!offline) [text, type] = withKeys(text, type);
@@ -336,6 +420,7 @@ $('chat-form').addEventListener('submit', async event => {
       data = await response.json();
       if (!response.ok) {
         if (response.status === 429) showApiCooldown(data.retryAt, data.provider || apiProviderName, data.error || 'Провайдер ограничил запросы.');
+        else if (data.code && String(data.code).startsWith('galaxykeys_')) { setApiStatus(data.error || 'Galaxy Keys: ошибка запроса.', 'warning'); refreshGalaxyKeysStatus(); }
         else if (response.status === 402) setApiStatus(`${data.error || `${apiProviderName}: недостаточно доступной квоты или баланса.`} Переключи API-провайдера или проверь тариф.`, 'warning');
         throw Object.assign(new Error(data.error || `Ошибка API: ${response.status}`), { handled: true });
       }
@@ -365,6 +450,7 @@ async function loadMemories() {
 $('memory-form').addEventListener('submit', async event => { event.preventDefault(); const content=$('memory-content').value.trim(); if(!content)return; try { const response=await apiFetch(`${API_BASE}/api/memory`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content,category:$('memory-category').value})}); if(!response.ok)throw new Error(); $('memory-content').value=''; loadMemories(); } catch { alert('Не удалось сохранить запись.'); } });
 
 function loadSettings() {
+  refreshGalaxyKeysStatus({ verify: true });
   $('ai-provider-setting').value=selectedAIProvider(); $('theme-setting').value=localStorage.getItem('galaxy.theme')||'dark'; $('accent-setting').value=localStorage.getItem('galaxy.accent')||'purple'; $('speak-setting').checked=localStorage.getItem('galaxy.speak')==='true'; $('memory-setting').checked=localStorage.getItem('galaxy.useMemory')!=='false'; $('default-mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').value=$('default-mode').value; $('recognition-language').value=localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU'; $('voice-rate').value=localStorage.getItem('galaxy.voiceRate')||'1';
   if ('speechSynthesis' in window) { const voices=speechSynthesis.getVoices(); const select=$('voice-setting'); const saved=localStorage.getItem('galaxy.voice')||''; select.innerHTML='<option value="">Системный голос</option>'; voices.forEach(v=>{const option=document.createElement('option');option.value=v.name;option.textContent=`${v.name} (${v.lang})`;select.append(option);}); select.value=saved; }
 }
