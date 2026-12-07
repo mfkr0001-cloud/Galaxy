@@ -611,40 +611,95 @@ app.post("/api/files/generate", async (req, res) => {
   }
 });
 
-// Image generation uses OpenRouter's dedicated Images API.
-// AI_IMAGE_MODEL is optional; the default is a currently documented image model.
+// Image generation: Cloudflare Workers AI (free daily allocation) or legacy OpenRouter.
 app.post("/api/images/generate", async (req, res) => {
   const prompt = String(req.body.prompt || "").trim();
   if (!prompt) return res.status(400).json({ error: "Опиши изображение." });
   if (prompt.length > 2000) return res.status(400).json({ error: "Описание слишком длинное (максимум 2000 символов)." });
-  let ai;
-  try { ai = getAIConfig(); }
-  catch (error) { return res.status(503).json({ error: error.message }); }
-  if (ai.provider !== "openrouter") return res.status(503).json({ error: "Генерация изображений доступна при AI_PROVIDER=openrouter." });
-  if (!ai.apiKey) return res.status(503).json({ error: "Не настроен API-ключ OpenRouter (AI_API_KEY)." });
 
-  const model = String(process.env.AI_IMAGE_MODEL || "bytedance-seed/seedream-4.5").trim();
+  const imageProvider = String(process.env.IMAGE_PROVIDER || "cloudflare").trim().toLowerCase();
   try {
+    if (imageProvider === "cloudflare") {
+      const accountId = String(process.env.CLOUDFLARE_ACCOUNT_ID || "").trim();
+      const apiToken = String(process.env.CLOUDFLARE_API_TOKEN || "").trim();
+      if (!accountId || !apiToken) {
+        return res.status(503).json({
+          error: "Для бесплатной генерации настрой CLOUDFLARE_ACCOUNT_ID и CLOUDFLARE_API_TOKEN в Environment на Render."
+        });
+      }
+
+      const model = String(process.env.CLOUDFLARE_IMAGE_MODEL || "@cf/black-forest-labs/flux-1-schnell").trim();
+      const response = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`,
+        {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${apiToken}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ prompt, steps: 4 }),
+          signal: AbortSignal.timeout(120000)
+        }
+      );
+
+      const raw = await response.text();
+      let data = {};
+      try { data = raw ? JSON.parse(raw) : {}; } catch {}
+      if (!response.ok || data.success === false) {
+        const providerMessage = data.errors?.map(item => item.message).filter(Boolean).join("; ")
+          || data.error?.message || data.message || raw.slice(0, 500)
+          || "Cloudflare не смог создать изображение.";
+        console.error("Cloudflare image generation error:", response.status, providerMessage);
+        if (response.status === 401 || response.status === 403) {
+          return res.status(502).json({ error: "Cloudflare отклонил API-токен. Проверь его права Workers AI Read и Workers AI Edit." });
+        }
+        if (response.status === 429) {
+          return res.status(429).json({ error: "Бесплатный дневной лимит генерации Cloudflare исчерпан. Попробуй после сброса лимита." });
+        }
+        if (response.status === 400) {
+          return res.status(400).json({ error: `Cloudflare отклонил запрос: ${providerMessage}` });
+        }
+        return res.status(502).json({ error: `Cloudflare не смог создать изображение: ${providerMessage}` });
+      }
+
+      // Workers AI TextToImage returns base64 PNG in result.
+      const imageBase64 = typeof data.result === "string" ? data.result : data.result?.image;
+      if (typeof imageBase64 !== "string" || !imageBase64.length) {
+        console.error("Cloudflare image generation returned an unexpected response:", raw.slice(0, 500));
+        return res.status(502).json({ error: "Cloudflare ответил, но не вернул изображение." });
+      }
+      return res.json({ b64: imageBase64, mimeType: "image/png" });
+    }
+
+    if (imageProvider !== "openrouter") {
+      return res.status(503).json({ error: "Неизвестный IMAGE_PROVIDER. Используй cloudflare или openrouter." });
+    }
+
+    // Optional legacy provider. This may require paid OpenRouter credits.
+    const ai = getAIConfig();
+    if (ai.provider !== "openrouter") {
+      return res.status(503).json({ error: "Для IMAGE_PROVIDER=openrouter установи AI_PROVIDER=openrouter." });
+    }
+    if (!ai.apiKey) return res.status(503).json({ error: "Не настроен API-ключ OpenRouter (AI_API_KEY)." });
+
+    const model = String(process.env.AI_IMAGE_MODEL || "bytedance-seed/seedream-4.5").trim();
     const response = await fetch(`${ai.baseUrl}/images`, {
       method: "POST",
-      headers: {
-        "Authorization": `Bearer ${ai.apiKey}`,
-        "Content-Type": "application/json"
-      },
+      headers: { "Authorization": `Bearer ${ai.apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({ model, prompt }),
       signal: AbortSignal.timeout(120000)
     });
     if (!response.ok) {
       const detail = await response.text();
-      console.error("Image generation provider error:", response.status, detail.slice(0, 1000));
+      console.error("OpenRouter image generation error:", response.status, detail.slice(0, 1000));
       let providerMessage = "Провайдер не смог создать изображение.";
       try {
         const parsed = JSON.parse(detail);
         providerMessage = parsed.error?.message || parsed.message || providerMessage;
       } catch {}
-      return res.status(response.status === 429 ? 429 : 502).json({
-        error: `Не удалось создать изображение (${response.status}): ${providerMessage}`
-      });
+      // Preserve 402/429 so the client can show the actual cause instead of a generic 502.
+      const status = [402, 429].includes(response.status) ? response.status : 502;
+      return res.status(status).json({ error: `Не удалось создать изображение (${response.status}): ${providerMessage}` });
     }
 
     const data = await response.json();
@@ -652,16 +707,13 @@ app.post("/api/images/generate", async (req, res) => {
     if (typeof item.b64_json === "string" && item.b64_json.length) {
       return res.json({ b64: item.b64_json, mimeType: item.media_type || "image/png" });
     }
-    if (typeof item.url === "string" && /^https:\/\//i.test(item.url)) {
-      return res.json({ url: item.url });
-    }
-    // Compatibility with providers that return inline data URLs.
+    if (typeof item.url === "string" && /^https:\/\//i.test(item.url)) return res.json({ url: item.url });
     if (typeof item.url === "string") {
       const match = item.url.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
       if (match) return res.json({ b64: match[2], mimeType: match[1] });
     }
-    console.error("Image generation returned an unexpected response:", JSON.stringify(data).slice(0, 1000));
-    return res.status(502).json({ error: "OpenRouter ответил, но не вернул изображение. Проверь доступность выбранной модели." });
+    console.error("OpenRouter image generation returned an unexpected response:", JSON.stringify(data).slice(0, 1000));
+    return res.status(502).json({ error: "OpenRouter ответил, но не вернул изображение." });
   } catch (error) {
     console.error("Image generation error:", error.message);
     const timedOut = error.name === "TimeoutError" || error.name === "AbortError";
