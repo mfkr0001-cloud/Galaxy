@@ -191,8 +191,10 @@ async function executeChatAssistantTool(userId, toolName, rawArgs) {
   return { error: "Этот инструмент недоступен." };
 }
 
-function getAIConfig({ vision = false } = {}) {
-  const provider = String(process.env.AI_PROVIDER || "openrouter").trim().toLowerCase();
+function getAIConfig({ vision = false, requestedProvider = "" } = {}) {
+  const allowedProviders = ["openrouter", "gemini", "groq"];
+  const provider = String(requestedProvider || process.env.AI_PROVIDER || "openrouter").trim().toLowerCase();
+  if (!allowedProviders.includes(provider)) throw new Error("Unsupported AI provider. Use openrouter, gemini or groq.");
   if (provider === "groq") {
     return {
       provider,
@@ -256,11 +258,11 @@ function providerRetryAt(response, detail) {
   return 0;
 }
 
-async function onlineReply(message, memories, attachments = [], useMemory = true, userId = null) {
+async function onlineReply(message, memories, attachments = [], useMemory = true, userId = null, requestedProvider = "") {
   const hasImages = attachments.some(file => file && String(file.type || "").startsWith("image/"));
-  const ai = getAIConfig({ vision: hasImages });
+  const ai = getAIConfig({ vision: hasImages, requestedProvider });
   const { apiKey, baseUrl, model, provider } = ai;
-  if (!apiKey) return null;
+  if (!apiKey) { const error = new Error(`API-ключ провайдера ${provider} не настроен на сервере.`); error.status = 503; error.provider = provider; throw error; }
   if (hasImages && provider === "groq" && !process.env.GROQ_VISION_MODEL) {
     throw new Error("Для анализа изображений через Groq задай GROQ_VISION_MODEL в Render.");
   }
@@ -548,6 +550,11 @@ app.delete("/api/chats/:id", requireUser, async (req,res) => {
 app.get("/api/health", (_req, res) => {
   let ai;
   try { ai = getAIConfig(); } catch { ai = { provider: "invalid", apiKey: null }; }
+  const providerConfigured = {
+    openrouter: Boolean(process.env.AI_API_KEY),
+    gemini: Boolean(process.env.GEMINI_API_KEY),
+    groq: Boolean(process.env.GROQ_API_KEY)
+  };
   res.json({
     service: "Galaxy AI server",
     status: "running",
@@ -555,6 +562,7 @@ app.get("/api/health", (_req, res) => {
     aiProvider: ai.provider,
     onlineAIConfigured: Boolean(ai.apiKey),
     aiModel: ai.model,
+    providerConfigured,
     imageGenerationConfigured: ai.provider === "openrouter" && Boolean(ai.apiKey)
   });
 });
@@ -584,6 +592,8 @@ app.post("/api/chat", async (req, res) => {
   const attachmentBytes = attachments.reduce((sum, file) => sum + (file && typeof file.data === "string" ? file.data.length : 0), 0);
   if (attachmentBytes > 13_000_000) return res.status(413).json({ error: "Общий размер вложений слишком большой. Отправь меньше файлов." });
   const useMemory = req.body.useMemory !== false;
+  const requestedProvider = String(req.body.provider || "").trim().toLowerCase();
+  if (requestedProvider && !["openrouter", "gemini", "groq"].includes(requestedProvider)) return res.status(400).json({ error: "Неизвестный API-провайдер." });
   if (!message && !attachments.length) return res.status(400).json({ error: "Напиши сообщение или прикрепи файл." });
   if (message.length > 8000) return res.status(400).json({ error: "Сообщение слишком длинное." });
   for (const file of attachments) {
@@ -598,7 +608,7 @@ app.post("/api/chat", async (req, res) => {
         ? "В офлайн-режиме анализ вложений пока недоступен. Переключись в онлайн-режим, чтобы Galaxy мог обработать файлы."
         : localReply(message, memories), mode: "offline" });
     }
-    const result = await onlineReply(message, memories, attachments, useMemory, req.user?.sub || null);
+    const result = await onlineReply(message, memories, attachments, useMemory, req.user?.sub || null, requestedProvider);
     if (result === null) {
       return res.json({ reply: "Онлайн-модель ещё не подключена. Проверь API-ключ выбранного провайдера в переменных окружения сервера.", mode: "offline-fallback", images: [] });
     }
@@ -606,7 +616,7 @@ app.post("/api/chat", async (req, res) => {
     res.json({ ...normalized, mode: "online" });
   } catch (error) {
     console.error("Chat error:", error.message);
-    const status = [402, 429].includes(Number(error.status)) ? Number(error.status) : 502;
+    const status = [402, 429, 503].includes(Number(error.status)) ? Number(error.status) : 502;
     const providerNames = { openrouter: "OpenRouter", gemini: "Gemini", groq: "Groq" };
     const provider = providerNames[error.provider] || "AI-провайдер";
     const message = status === 429
