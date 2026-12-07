@@ -161,6 +161,15 @@ $('file-input').addEventListener('change', async event => {
 
 
 let apiProviderName = 'API';
+const supportedProviders = { openrouter: 'OpenRouter', gemini: 'Gemini', groq: 'Groq' };
+function selectedAIProvider() { return localStorage.getItem('galaxy.aiProvider') || 'openrouter'; }
+function updateProviderSettingStatus(data) {
+  const provider = selectedAIProvider();
+  const configured = data?.providerConfigured?.[provider];
+  const label = supportedProviders[provider] || provider;
+  const status = $('provider-setting-status');
+  if (status) status.textContent = configured === false ? `${label}: ключ API ещё не добавлен в Render. Выбор сохранён, но запросы не заработают до настройки ключа.` : `${label} выбран. Переключение применяется к следующим сообщениям.`;
+}
 let apiRetryAt = 0;
 let apiCountdownTimer = null;
 function setApiStatus(message, type = '') {
@@ -195,10 +204,12 @@ async function refreshApiStatus() {
   try {
     const response = await fetch(`${API_BASE}/api/health`), data = await response.json();
     const names = { openrouter: 'OpenRouter', gemini: 'Gemini', groq: 'Groq' };
-    apiProviderName = names[data.aiProvider] || data.aiProvider || 'API';
+    const selected = selectedAIProvider();
+    apiProviderName = names[selected] || names[data.aiProvider] || data.aiProvider || 'API';
+    updateProviderSettingStatus(data);
     if ($('mode').value === 'offline') setApiStatus('Офлайн-режим: ответы формируются на устройстве, API не используется.', 'offline');
-    else if (!data.onlineAIConfigured) setApiStatus(`${apiProviderName}: API-ключ не настроен на сервере.`, 'warning');
-    else setApiStatus(`Подключён ${apiProviderName}${data.aiModel ? ` · ${data.aiModel}` : ''}. При исчерпании лимита здесь появится время ожидания.`, '');
+    else if (data.providerConfigured && data.providerConfigured[selected] === false) setApiStatus(`${apiProviderName}: API-ключ не настроен на сервере. Добавь его в Render.`, 'warning');
+    else setApiStatus(`Выбран ${apiProviderName}. При исчерпании лимита здесь появится время ожидания.`, '');
   } catch {
     if ($('mode').value === 'offline') setApiStatus('Офлайн-режим: ответы формируются на устройстве, интернет не требуется.', 'offline');
     else setApiStatus('Сервер API недоступен. Проверь подключение или включи офлайн-режим.', 'error');
@@ -242,7 +253,7 @@ $('chat-form').addEventListener('submit', async event => {
         ? 'В офлайн-режиме анализ файлов и изображений недоступен. Переключись в онлайн, чтобы отправить вложения выбранной модели.'
         : localPreparedReply(message), images: [] };
     } else {
-      const response = await apiFetch(`${API_BASE}/api/chat`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ message: message || 'Проанализируй прикреплённые файлы.', mode:'online', attachments, useMemory: localStorage.getItem('galaxy.useMemory') !== 'false' }) });
+      const response = await apiFetch(`${API_BASE}/api/chat`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ message: message || 'Проанализируй прикреплённые файлы.', mode:'online', provider:selectedAIProvider(), attachments, useMemory: localStorage.getItem('galaxy.useMemory') !== 'false' }) });
       data = await response.json();
       if (!response.ok) {
         if (response.status === 429) showApiCooldown(data.retryAt, data.provider || apiProviderName, data.error || 'Провайдер ограничил запросы.');
@@ -275,11 +286,11 @@ async function loadMemories() {
 $('memory-form').addEventListener('submit', async event => { event.preventDefault(); const content=$('memory-content').value.trim(); if(!content)return; try { const response=await apiFetch(`${API_BASE}/api/memory`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content,category:$('memory-category').value})}); if(!response.ok)throw new Error(); $('memory-content').value=''; loadMemories(); } catch { alert('Не удалось сохранить запись.'); } });
 
 function loadSettings() {
-  $('theme-setting').value=localStorage.getItem('galaxy.theme')||'dark'; $('accent-setting').value=localStorage.getItem('galaxy.accent')||'purple'; $('speak-setting').checked=localStorage.getItem('galaxy.speak')==='true'; $('memory-setting').checked=localStorage.getItem('galaxy.useMemory')!=='false'; $('default-mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').value=$('default-mode').value; $('recognition-language').value=localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU'; $('voice-rate').value=localStorage.getItem('galaxy.voiceRate')||'1';
+  $('ai-provider-setting').value=selectedAIProvider(); $('theme-setting').value=localStorage.getItem('galaxy.theme')||'dark'; $('accent-setting').value=localStorage.getItem('galaxy.accent')||'purple'; $('speak-setting').checked=localStorage.getItem('galaxy.speak')==='true'; $('memory-setting').checked=localStorage.getItem('galaxy.useMemory')!=='false'; $('default-mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').value=$('default-mode').value; $('recognition-language').value=localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU'; $('voice-rate').value=localStorage.getItem('galaxy.voiceRate')||'1';
   if ('speechSynthesis' in window) { const voices=speechSynthesis.getVoices(); const select=$('voice-setting'); const saved=localStorage.getItem('galaxy.voice')||''; select.innerHTML='<option value="">Системный голос</option>'; voices.forEach(v=>{const option=document.createElement('option');option.value=v.name;option.textContent=`${v.name} (${v.lang})`;select.append(option);}); select.value=saved; }
 }
 function applyAppearance(){ document.body.classList.toggle('light',localStorage.getItem('galaxy.theme')==='light'); document.body.classList.remove('accent-blue','accent-pink','accent-green'); const accent=localStorage.getItem('galaxy.accent'); if(accent&&accent!=='purple')document.body.classList.add(`accent-${accent}`); }
-$('theme-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.theme',e.target.value);applyAppearance();}); $('accent-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.accent',e.target.value);applyAppearance();}); $('speak-setting').addEventListener('change',e=>localStorage.setItem('galaxy.speak',String(e.target.checked))); $('memory-setting').addEventListener('change',e=>localStorage.setItem('galaxy.useMemory',String(e.target.checked))); $('default-mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('mode').value=e.target.value;}); $('mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('default-mode').value=e.target.value;}); $('voice-setting').addEventListener('change',e=>localStorage.setItem('galaxy.voice',e.target.value)); $('recognition-language').addEventListener('change',e=>localStorage.setItem('galaxy.recognitionLanguage',e.target.value)); $('voice-rate').addEventListener('input',e=>localStorage.setItem('galaxy.voiceRate',e.target.value));
+$('ai-provider-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.aiProvider',e.target.value);refreshApiStatus();}); $('theme-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.theme',e.target.value);applyAppearance();}); $('accent-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.accent',e.target.value);applyAppearance();}); $('speak-setting').addEventListener('change',e=>localStorage.setItem('galaxy.speak',String(e.target.checked))); $('memory-setting').addEventListener('change',e=>localStorage.setItem('galaxy.useMemory',String(e.target.checked))); $('default-mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('mode').value=e.target.value;}); $('mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('default-mode').value=e.target.value;}); $('voice-setting').addEventListener('change',e=>localStorage.setItem('galaxy.voice',e.target.value)); $('recognition-language').addEventListener('change',e=>localStorage.setItem('galaxy.recognitionLanguage',e.target.value)); $('voice-rate').addEventListener('input',e=>localStorage.setItem('galaxy.voiceRate',e.target.value));
 function speechPlainText(text) {
   return String(text || '').replace(/```[\s\S]*?```/g, ' Блок кода. ').replace(/`([^`]+)`/g, '$1').replace(/!\[[^\]]*\]\([^)]*\)/g, ' Изображение. ').replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1').replace(/https?:\/\/\S+/g, ' ссылка ').replace(/[#>*_~]/g, '').replace(/\s+/g, ' ').trim();
 }
