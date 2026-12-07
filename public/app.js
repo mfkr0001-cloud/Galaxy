@@ -5,7 +5,7 @@ const state = { attachments: [], chats: [], currentChatId: null, recognition: nu
 function loadState() { state.chats = []; state.currentChatId = null; }
 let saveTimer;
 function saveState() {
-  if (!state.token || !state.currentChatId) return;
+  if ($('mode')?.value === 'offline' || !state.token || !state.currentChatId) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
     const chat = currentChat(); if (!chat) return;
@@ -159,6 +159,74 @@ $('file-input').addEventListener('change', async event => {
   updateAttachmentPreview();
 });
 
+
+let apiProviderName = 'API';
+let apiRetryAt = 0;
+let apiCountdownTimer = null;
+function setApiStatus(message, type = '') {
+  const box = $('api-limit-status'), label = $('api-limit-text');
+  if (!box || !label) return;
+  box.className = `api-limit-status ${type}`.trim();
+  label.textContent = message;
+}
+function formatWait(ms) {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
+  return h ? `${h} ч ${m} мин` : m ? `${m} мин ${s} сек` : `${s} сек`;
+}
+function showApiCooldown(retryAt, provider, fallbackMessage = '') {
+  apiRetryAt = Number(retryAt) || 0;
+  apiProviderName = provider || apiProviderName;
+  if (apiCountdownTimer) clearInterval(apiCountdownTimer);
+  const update = () => {
+    if (apiRetryAt > Date.now()) {
+      setApiStatus(`${apiProviderName}: лимит запросов исчерпан. Повтор через ${formatWait(apiRetryAt - Date.now())}. Можно переключить API-провайдера.`, 'warning');
+    } else {
+      apiRetryAt = 0;
+      if (apiCountdownTimer) clearInterval(apiCountdownTimer);
+      apiCountdownTimer = null;
+      setApiStatus(`${apiProviderName}: время ожидания прошло. Можно попробовать снова.`, 'warning');
+    }
+  };
+  if (apiRetryAt > Date.now()) { update(); apiCountdownTimer = setInterval(update, 1000); }
+  else setApiStatus(`${apiProviderName}: ${fallbackMessage || 'лимит или баланс не позволяет выполнить запрос.'} Точное время сброса провайдер не сообщил.`, 'warning');
+}
+async function refreshApiStatus() {
+  try {
+    const response = await fetch(`${API_BASE}/api/health`), data = await response.json();
+    const names = { openrouter: 'OpenRouter', gemini: 'Gemini', groq: 'Groq' };
+    apiProviderName = names[data.aiProvider] || data.aiProvider || 'API';
+    if ($('mode').value === 'offline') setApiStatus('Офлайн-режим: ответы формируются на устройстве, API не используется.', 'offline');
+    else if (!data.onlineAIConfigured) setApiStatus(`${apiProviderName}: API-ключ не настроен на сервере.`, 'warning');
+    else setApiStatus(`Подключён ${apiProviderName}${data.aiModel ? ` · ${data.aiModel}` : ''}. При исчерпании лимита здесь появится время ожидания.`, '');
+  } catch {
+    if ($('mode').value === 'offline') setApiStatus('Офлайн-режим: ответы формируются на устройстве, интернет не требуется.', 'offline');
+    else setApiStatus('Сервер API недоступен. Проверь подключение или включи офлайн-режим.', 'error');
+  }
+}
+$('mode').addEventListener('change', () => {
+  if ($('mode').value === 'offline') setApiStatus('Офлайн-режим: ответы формируются на устройстве, API не используется.', 'offline');
+  else refreshApiStatus();
+});
+
+function localPreparedReply(message) {
+  const text = String(message || '').trim(), lower = text.toLocaleLowerCase('ru');
+  const choose = items => items[Math.floor(Math.random() * items.length)];
+  const patterns = [
+    [/^(привет|приветик|здравствуй|здравствуйте|доброе утро|добрый день|добрый вечер|хай|hello|hi)\b/i, ['Привет! Я Galaxy. Что будем делать сегодня?', 'Рад продолжить наш разговор. Чем могу помочь?', 'Привет! Я на связи — рассказывай, что задумал.']],
+    [/(кто ты|как тебя зовут|что такое galaxy)/i, ['Я Galaxy — персональный помощник внутри этого приложения. Сейчас я отвечаю локально, без подключения к ИИ-провайдеру.', 'Меня зовут Galaxy. В офлайн-режиме я использую заранее подготовленные ответы.']],
+    [/(что ты умеешь|чем можешь помочь|твои возможности)/i, ['В онлайн-режиме я отвечаю с помощью подключённой модели. В офлайн-режиме доступны простые подготовленные ответы.', 'Я могу поддержать простой разговор и подсказать по Galaxy. Для сложных вопросов включи онлайн-режим.']],
+    [/(спасибо|благодарю|сенкс)/i, ['Пожалуйста! Рад, что пригодилось.', 'Не за что. Обращайся, когда понадобится помощь.', 'Всегда пожалуйста!']],
+    [/(помоги|помощь|что делать)/i, ['Могу подсказать по работе Galaxy. Для сложного вопроса включи онлайн-режим — тогда ответит выбранная ИИ-модель.', 'Опиши задачу чуть подробнее. В офлайн-режиме я отвечаю только на знакомые типы сообщений.']],
+    [/(офлайн|без интернета|без подключения)/i, ['Офлайн-режим не отправляет сообщения на сервер и не использует OpenRouter или Gemini. Он отвечает заранее подготовленными фразами.', 'Сейчас я работаю локально. Сложные вопросы, анализ файлов и актуальный поиск в этом режиме недоступны.']],
+    [/(как дела|как ты)/i, ['Работаю штатно. Сейчас отвечаю из локального набора фраз.', 'Всё готово к работе. Чем займёмся?']],
+    [/(пока|до свидания|увидимся)/i, ['До встречи! Удачи с проектами.', 'Пока! Возвращайся, когда понадобится помощь.']]
+  ];
+  for (const [pattern, replies] of patterns) if (pattern.test(lower)) return choose(replies);
+  if (text.endsWith('?')) return 'Я пока работаю в базовом офлайн-режиме и не могу ответить на этот вопрос по знаниям. Переключись на онлайн, чтобы обратиться к выбранной модели.';
+  return 'Сообщение получено. В офлайн-режиме доступны только подготовленные ответы. Для полноценного диалога включи онлайн-режим.';
+}
+
 $('chat-form').addEventListener('submit', async event => {
   event.preventDefault(); const input = $('message-input'); const message = input.value.trim();
   if (!message && !state.attachments.length) return;
@@ -168,15 +236,31 @@ $('chat-form').addEventListener('submit', async event => {
   addToChat('user', `${message}${attachmentNames ? `\n\nФайлы: ${attachmentNames}` : ''}`);
   const pending = renderThinkingMessage(); const button = $('send-button'); button.disabled = true;
   try {
-    const response = await apiFetch(`${API_BASE}/api/chat`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ message: message || 'Проанализируй прикреплённые файлы.', mode:$('mode').value, attachments, useMemory: localStorage.getItem('galaxy.useMemory') !== 'false' }) });
-    const data = await response.json();
+    let data;
+    if ($('mode').value === 'offline') {
+      data = { reply: attachments.length
+        ? 'В офлайн-режиме анализ файлов и изображений недоступен. Переключись в онлайн, чтобы отправить вложения выбранной модели.'
+        : localPreparedReply(message), images: [] };
+    } else {
+      const response = await apiFetch(`${API_BASE}/api/chat`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ message: message || 'Проанализируй прикреплённые файлы.', mode:'online', attachments, useMemory: localStorage.getItem('galaxy.useMemory') !== 'false' }) });
+      data = await response.json();
+      if (!response.ok) {
+        if (response.status === 429) showApiCooldown(data.retryAt, data.provider || apiProviderName, data.error || 'Провайдер ограничил запросы.');
+        else if (response.status === 402) setApiStatus(`${data.error || `${apiProviderName}: недостаточно доступной квоты или баланса.`} Переключи API-провайдера или проверь тариф.`, 'warning');
+        throw Object.assign(new Error(data.error || `Ошибка API: ${response.status}`), { handled: true });
+      }
+    }
     pending.classList.remove('thinking-bubble');
     pending.querySelector('.bubble-content').innerHTML = markdownToHtml(data.reply || data.error || 'Неизвестная ошибка.');
     const images = (data.images || []).map(item => item.url || (item.b64 ? `data:image/png;base64,${item.b64}` : '')).filter(Boolean);
     images.forEach(src => { const img = document.createElement('img'); img.className='bubble-image'; img.src=src; img.alt='Изображение из ответа'; pending.append(img); });
     const chat = currentChat(); if (chat) { chat.messages.push({ role:'assistant', text:data.reply || data.error || '', images }); saveState(); }
     if (localStorage.getItem('galaxy.speak') === 'true' && data.reply) speakText(data.reply);
-  } catch { pending.classList.remove('thinking-bubble'); pending.querySelector('.bubble-content').textContent = 'Не удалось связаться с сервером Galaxy.'; }
+  } catch (error) {
+    pending.classList.remove('thinking-bubble');
+    pending.querySelector('.bubble-content').textContent = error?.message || 'Не удалось связаться с сервером Galaxy.';
+    if (!error?.handled && $('mode').value === 'online') setApiStatus('Не удалось связаться с API. Проверь подключение к серверу.', 'error');
+  }
   finally { button.disabled = false; $('messages').scrollTop = $('messages').scrollHeight; }
 });
 $('message-input').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); $('chat-form').requestSubmit(); } });
@@ -382,4 +466,4 @@ function startSnowfall() {
     layer.append(flake);
   }
 }
-loadState(); if(!currentChat())newChat(); else {renderChat();renderHistory();} applyAppearance(); startSnowfall(); checkServer(); initAccount();
+loadState(); if(!currentChat())newChat(); else {renderChat();renderHistory();} applyAppearance(); startSnowfall(); checkServer(); refreshApiStatus(); initAccount();
