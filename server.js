@@ -5,6 +5,7 @@ const pdfParse = require("pdf-parse");
 const mammoth = require("mammoth");
 const crypto = require("crypto");
 const { OAuth2Client } = require("google-auth-library");
+const galaxyKeys = require("./galaxy-keys");
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 // Short-lived, single-use handoff codes for returning from the system browser to Android.
 const mobileAuthCodes = new Map();
@@ -96,6 +97,7 @@ async function initDb() {
     );
     CREATE INDEX IF NOT EXISTS galaxy_chats_user_idx ON galaxy_chats(user_id, updated_at DESC);
   `);
+  await galaxyKeys.initTable(pool);
 }
 
 const temporaryMemory = [];
@@ -553,7 +555,9 @@ app.get("/api/health", (_req, res) => {
   const providerConfigured = {
     openrouter: Boolean(process.env.AI_API_KEY),
     gemini: Boolean(process.env.GEMINI_API_KEY),
-    groq: Boolean(process.env.GROQ_API_KEY)
+    groq: Boolean(process.env.GROQ_API_KEY),
+    // Galaxy Keys: ключ у каждого пользователя свой; «настроено» = сервер умеет безопасно его хранить.
+    "galaxy-keys": galaxyKeys.isEnabled(pool)
   };
   res.json({
     service: "Galaxy AI server",
@@ -566,6 +570,9 @@ app.get("/api/health", (_req, res) => {
     imageGenerationConfigured: ai.provider === "openrouter" && Boolean(ai.apiKey)
   });
 });
+
+// Личный ключ Galaxy Keys: статус, сохранение, удаление (только для вошедшего пользователя).
+galaxyKeys.registerRoutes(app, { pool, requireUser });
 
 app.get("/api/memory", requireUser, async (req, res) => {
   try { res.json({ memories: await getMemories(req.user.sub) }); }
@@ -593,7 +600,7 @@ app.post("/api/chat", async (req, res) => {
   if (attachmentBytes > 13_000_000) return res.status(413).json({ error: "Общий размер вложений слишком большой. Отправь меньше файлов." });
   const useMemory = req.body.useMemory !== false;
   const requestedProvider = String(req.body.provider || "").trim().toLowerCase();
-  if (requestedProvider && !["openrouter", "gemini", "groq"].includes(requestedProvider)) return res.status(400).json({ error: "Неизвестный API-провайдер." });
+  if (requestedProvider && !["openrouter", "gemini", "groq", "galaxy-keys"].includes(requestedProvider)) return res.status(400).json({ error: "Неизвестный API-провайдер." });
   if (!message && !attachments.length) return res.status(400).json({ error: "Напиши сообщение или прикрепи файл." });
   if (message.length > 8000) return res.status(400).json({ error: "Сообщение слишком длинное." });
   for (const file of attachments) {
@@ -608,6 +615,10 @@ app.post("/api/chat", async (req, res) => {
         ? "В офлайн-режиме анализ вложений пока недоступен. Переключись в онлайн-режим, чтобы Galaxy мог обработать файлы."
         : localReply(message, memories), mode: "offline" });
     }
+    if (requestedProvider === "galaxy-keys") {
+      const viaKeys = await galaxyKeys.chat({ pool, userId: req.user?.sub || null, message, memories, attachments, useMemory });
+      return res.json({ reply: viaKeys.reply, images: [], mode: "online", provider: "Galaxy Keys" });
+    }
     const result = await onlineReply(message, memories, attachments, useMemory, req.user?.sub || null, requestedProvider);
     if (result === null) {
       return res.json({ reply: "Онлайн-модель ещё не подключена. Проверь API-ключ выбранного провайдера в переменных окружения сервера.", mode: "offline-fallback", images: [] });
@@ -615,6 +626,10 @@ app.post("/api/chat", async (req, res) => {
     const normalized = typeof result === "string" ? { reply: result, images: [] } : result;
     res.json({ ...normalized, mode: "online" });
   } catch (error) {
+    if (error && error.galaxyKeys) {
+      console.error("Chat error (Galaxy Keys):", error.code);
+      return res.status(error.status).json({ error: error.userMessage, provider: "Galaxy Keys", code: error.code, retryAt: Number(error.retryAt) || null });
+    }
     console.error("Chat error:", error.message);
     const status = [402, 429, 503].includes(Number(error.status)) ? Number(error.status) : 502;
     const providerNames = { openrouter: "OpenRouter", gemini: "Gemini", groq: "Groq" };
