@@ -616,8 +616,45 @@ app.post("/api/chat", async (req, res) => {
         : localReply(message, memories), mode: "offline" });
     }
     if (requestedProvider === "galaxy-keys") {
-      const viaKeys = await galaxyKeys.chat({ pool, userId: req.user?.sub || null, message, memories, attachments, useMemory });
-      return res.json({ reply: viaKeys.reply, images: [], mode: "online", provider: "Galaxy Keys" });
+      try {
+        const viaKeys = await galaxyKeys.chat({ pool, userId: req.user?.sub || null, message, memories, attachments, useMemory });
+        return res.json({ reply: viaKeys.reply, images: [], mode: "online", provider: "Galaxy Keys" });
+      } catch (keysError) {
+        // Galaxy Keys остаётся основным провайдером. Резерв используем только
+        // при временной недоступности/лимите, но не при отсутствии или неверном личном ключе.
+        const canFallback = keysError && keysError.galaxyKeys &&
+          [429, 502, 503].includes(Number(keysError.status));
+        if (!canFallback) throw keysError;
+
+        const fallbacks = ["gemini", "openrouter", "groq"].filter(provider => {
+          if (provider === "gemini") return Boolean(process.env.GEMINI_API_KEY);
+          if (provider === "openrouter") return Boolean(process.env.AI_API_KEY);
+          if (provider === "groq") return Boolean(process.env.GROQ_API_KEY);
+          return false;
+        });
+
+        for (const fallbackProvider of fallbacks) {
+          try {
+            const fallbackResult = await onlineReply(
+              message, memories, attachments, useMemory, req.user?.sub || null, fallbackProvider
+            );
+            if (fallbackResult !== null) {
+              const normalized = typeof fallbackResult === "string"
+                ? { reply: fallbackResult, images: [] }
+                : fallbackResult;
+              return res.json({
+                ...normalized,
+                mode: "online",
+                provider: ({ gemini: "Gemini", openrouter: "OpenRouter", groq: "Groq" })[fallbackProvider],
+                fallbackFrom: "Galaxy Keys"
+              });
+            }
+          } catch (fallbackError) {
+            console.error("AI fallback error:", fallbackProvider, fallbackError.message);
+          }
+        }
+        throw keysError;
+      }
     }
     const result = await onlineReply(message, memories, attachments, useMemory, req.user?.sub || null, requestedProvider);
     if (result === null) {
