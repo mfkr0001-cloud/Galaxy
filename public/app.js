@@ -33,69 +33,11 @@ async function loadAccountChats() {
   if(!currentChat()) newChat(); renderChat(); renderHistory();
 }
 function updateAccountUI() { refreshGalaxyKeysStatus(); $('account-button').textContent=state.user?(state.user.name||state.user.email):'Войти'; $('sign-out').classList.toggle('hidden',!state.user); }
-let googleButtonSetupPromise = null;
-async function setupGoogleButton() {
-  const host = $('google-signin');
-  const status = $('account-status');
-  if (!host) return;
-
-  // Prevent duplicate concurrent initialization when the account modal is opened repeatedly.
-  if (googleButtonSetupPromise) return googleButtonSetupPromise;
-  googleButtonSetupPromise = (async () => {
-    let clientId = window.GALAXY_GOOGLE_CLIENT_ID || '';
-
-    // Prefer the server-provided public OAuth Client ID. This keeps the ID in
-    // Render Environment and avoids requiring a hard-coded value in config.js.
-    if (!clientId || clientId.includes('PASTE_')) {
-      try {
-        const response = await fetch(`${API_BASE}/api/config`, { cache: 'no-store' });
-        if (response.ok) {
-          const config = await response.json();
-          clientId = config.googleClientId || '';
-        }
-      } catch (error) {
-        console.warn('Galaxy: could not load Google OAuth configuration', error);
-      }
-    }
-
-    if (!clientId || clientId.includes('PASTE_')) {
-      host.replaceChildren();
-      status.textContent = 'Вход через Google пока не настроен. Добавь GOOGLE_CLIENT_ID в Environment сервиса Galaxy на Render.';
-      return;
-    }
-
-    status.textContent = 'Загружаю вход через Google…';
-    host.replaceChildren();
-
-    // Google Identity Services is loaded asynchronously by index.html.
-    // Wait briefly for it instead of silently leaving an empty button area.
-    for (let attempt = 0; attempt < 40; attempt++) {
-      if (window.google?.accounts?.id) {
-        window.google.accounts.id.initialize({
-          client_id: clientId,
-          callback: window.handleGoogleCredential
-        });
-        window.google.accounts.id.renderButton(host, {
-          theme: 'filled_black',
-          size: 'large',
-          shape: 'pill',
-          text: 'continue_with',
-          width: 280
-        });
-        status.textContent = '';
-        return;
-      }
-      await new Promise(resolve => setTimeout(resolve, 250));
-    }
-
-    status.textContent = 'Не удалось загрузить Google Sign-In. Проверь подключение к accounts.google.com и обнови страницу.';
-  })();
-
-  try {
-    await googleButtonSetupPromise;
-  } finally {
-    googleButtonSetupPromise = null;
-  }
+function setupGoogleButton() {
+  const clientId=window.GALAXY_GOOGLE_CLIENT_ID;
+  if(!clientId||clientId.includes('PASTE_')) { $('account-status').textContent='Добавь Google Client ID в public/config.js.'; return; }
+  const draw=()=>{ if(!window.google?.accounts?.id)return false; google.accounts.id.initialize({client_id:clientId,callback:window.handleGoogleCredential}); google.accounts.id.renderButton($('google-signin'),{theme:'filled_black',size:'large',shape:'pill',text:'continue_with',width:280}); return true; };
+  if(!draw()) setTimeout(draw,1000);
 }
 async function initAccount() {
   $('account-button').addEventListener('click',()=>{$('account-modal').classList.remove('hidden');setupGoogleButton();});
@@ -220,7 +162,7 @@ $('file-input').addEventListener('change', async event => {
 
 let apiProviderName = 'API';
 const supportedProviders = { openrouter: 'OpenRouter', gemini: 'Gemini', groq: 'Groq', 'galaxy-keys': 'Galaxy Keys' };
-function selectedAIProvider() { return localStorage.getItem('galaxy.aiProvider') || 'openrouter'; }
+function selectedAIProvider() { return localStorage.getItem('galaxy.aiProvider') || 'galaxy-keys'; }
 function updateProviderSettingStatus(data) {
   const provider = selectedAIProvider();
   const configured = data?.providerConfigured?.[provider];
