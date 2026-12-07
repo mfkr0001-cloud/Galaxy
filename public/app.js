@@ -204,16 +204,18 @@ function showApiCooldown(retryAt, provider, fallbackMessage = '') {
 // ===== Проверка серверов: тайм-аут 8 с, раздельная обработка ошибок =====
 const API_CHECK_TIMEOUT_MS = 8000;
 const KEYS_SERVER_URL = 'https://galaxy-ai-server.onrender.com';
+const MAIN_HEALTH_PATH = '/api/health';   // основной сервер Galaxy
+const KEYS_HEALTH_PATH = '/health';       // Galaxy Keys
 
-// Запрос /api/health с тайм-аутом. При ошибке бросает Error с полем kind:
+// Запрос health-endpoint с тайм-аутом. При ошибке бросает Error с полем kind:
 // 'timeout' | 'network' | 'http' | 'json'
-async function fetchHealth(baseUrl) {
+async function fetchHealth(baseUrl, path = MAIN_HEALTH_PATH, { allowNonJson = false } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), API_CHECK_TIMEOUT_MS);
   try {
     let response;
     try {
-      response = await fetch(`${baseUrl}/api/health`, { signal: controller.signal, cache: 'no-store' });
+      response = await fetch(`${baseUrl}${path}`, { signal: controller.signal, cache: 'no-store' });
     } catch (error) {
       throw Object.assign(new Error('fetch failed'), { kind: controller.signal.aborted ? 'timeout' : 'network' });
     }
@@ -221,7 +223,10 @@ async function fetchHealth(baseUrl) {
     try {
       return await response.json();
     } catch (error) {
-      throw Object.assign(new Error('bad json'), { kind: controller.signal.aborted ? 'timeout' : 'json' });
+      if (controller.signal.aborted) throw Object.assign(new Error('timeout'), { kind: 'timeout' });
+      // Некоторые /health отвечают простым текстом (например, "OK") — сервер при этом жив.
+      if (allowNonJson) return {};
+      throw Object.assign(new Error('bad json'), { kind: 'json' });
     }
   } finally {
     clearTimeout(timer);
@@ -237,19 +242,56 @@ function healthErrorText(error, name) {
   }
 }
 
+// Основной сервер считается рабочим при status === 'running'.
+function isMainHealthy(data) { return !!data && String(data.status || '').toLowerCase() === 'running'; }
+// У Galaxy Keys формат ответа /health может быть любым: 2xx без поля status — это тоже «работает».
+function isKeysHealthy(data) {
+  if (!data || data.status === undefined) return true;
+  return ['running', 'ok', 'healthy', 'up'].includes(String(data.status).toLowerCase());
+}
+
+// Проверка обоих серверов независимо друг от друга.
+function checkBothServers() {
+  return Promise.allSettled([
+    fetchHealth(API_BASE, MAIN_HEALTH_PATH),
+    fetchHealth(KEYS_SERVER_URL, KEYS_HEALTH_PATH, { allowNonJson: true })
+  ]);
+}
+
+let apiStatusRun = 0;
 async function refreshApiStatus() {
-  try {
-    const data = await fetchHealth(API_BASE);
+  const run = ++apiStatusRun;
+  if ($('mode').value !== 'offline') setApiStatus('Проверка серверов…', '');
+  const [main, keys] = await checkBothServers();
+  if (run !== apiStatusRun) return; // пришёл более новый запрос (например, провайдера переключили) — этот результат устарел
+
+  const keysProblem = keys.status === 'rejected'
+    ? healthErrorText(keys.reason, 'Galaxy Keys')
+    : (isKeysHealthy(keys.value) ? '' : 'Galaxy Keys: сервер сообщил о проблеме.');
+  const withKeys = (text, type) => {
+    if (!keysProblem) return [text, type];
+    return [`${text} ${keysProblem}`, type === 'error' || type === 'offline' ? type : 'warning'];
+  };
+  const offline = $('mode').value === 'offline';
+
+  if (main.status === 'fulfilled') {
+    const data = main.value || {};
     const names = { openrouter: 'OpenRouter', gemini: 'Gemini', groq: 'Groq' };
     const selected = selectedAIProvider();
     apiProviderName = names[selected] || names[data.aiProvider] || data.aiProvider || 'API';
     updateProviderSettingStatus(data);
-    if ($('mode').value === 'offline') setApiStatus('Офлайн-режим: ответы формируются на устройстве, API не используется.', 'offline');
-    else if (data.providerConfigured && data.providerConfigured[selected] === false) setApiStatus(`${apiProviderName}: API-ключ не настроен на сервере. Добавь его в Render.`, 'warning');
-    else setApiStatus(`Выбран ${apiProviderName}. При исчерпании лимита здесь появится время ожидания.`, '');
-  } catch (error) {
-    if ($('mode').value === 'offline') setApiStatus('Офлайн-режим: ответы формируются на устройстве, интернет не требуется.', 'offline');
-    else setApiStatus(healthErrorText(error, 'Сервер Galaxy'), 'error');
+    let text, type;
+    if (offline) { text = 'Офлайн-режим: ответы формируются на устройстве, API не используется.'; type = 'offline'; }
+    else if (data.providerConfigured && data.providerConfigured[selected] === false) { text = `${apiProviderName}: API-ключ не настроен на сервере. Добавь его в Render.`; type = 'warning'; }
+    else { text = `Выбран ${apiProviderName}. При исчерпании лимита здесь появится время ожидания.`; type = ''; }
+    if (!offline) [text, type] = withKeys(text, type);
+    setApiStatus(text, type);
+  } else {
+    const status = $('provider-setting-status');
+    if (status) status.textContent = `${supportedProviders[selectedAIProvider()] || 'Провайдер'} выбран. Сервер сейчас недоступен — статус ключа не проверен.`;
+    if (offline) { setApiStatus('Офлайн-режим: ответы формируются на устройстве, интернет не требуется.', 'offline'); return; }
+    const [text] = withKeys(healthErrorText(main.reason, 'Сервер Galaxy'), 'error');
+    setApiStatus(text, 'error');
   }
 }
 $('mode').addEventListener('change', () => {
@@ -446,18 +488,21 @@ $('generate-file').addEventListener('click',async()=>{
 });
 
 // Проверка подключения к серверам (панель «Сервер»).
-// Основной сервер Galaxy и Galaxy Keys проверяются параллельно и независимо:
+// Основной сервер Galaxy (/api/health) и Galaxy Keys (/health) проверяются параллельно и независимо:
 // ошибка или тайм-аут одного не влияет на другой.
+let serverCheckRun = 0;
 async function checkServer() {
+  const run = ++serverCheckRun;
   const label = $('connection-label'), info = $('server-info');
   const setInfo = (text, color) => { if (info) { info.textContent = text; info.style.color = color; } };
   if (label) label.textContent = 'Проверка…';
   setInfo('Проверка…', '');
 
-  const [main, keys] = await Promise.allSettled([fetchHealth(API_BASE), fetchHealth(KEYS_SERVER_URL)]);
+  const [main, keys] = await checkBothServers();
+  if (run !== serverCheckRun) return;
 
-  const mainOk = main.status === 'fulfilled' && main.value?.status === 'running';
-  const keysOk = keys.status === 'fulfilled' && keys.value?.status === 'running';
+  const mainOk = main.status === 'fulfilled' && isMainHealthy(main.value);
+  const keysOk = keys.status === 'fulfilled' && isKeysHealthy(keys.value);
   const mainText = mainOk ? 'Подключён'
     : main.status === 'rejected' ? healthErrorText(main.reason, 'Galaxy') : 'Недоступен';
   const keysText = keysOk ? 'Подключён'
@@ -467,7 +512,7 @@ async function checkServer() {
     : main.status === 'rejected' && main.reason?.kind === 'timeout' ? 'Сервер не отвечает' : 'Нет подключения';
 
   setInfo(`Galaxy: ${mainText} · Keys: ${keysText}`,
-    mainOk && keysOk ? '#a8e0bd' : mainOk ? '#e6d3a0' : '#e6a0a0');
+    mainOk && keysOk ? '#a8e0bd' : (mainOk || keysOk) ? '#e6d3a0' : '#e6a0a0');
 }
 
 // Hub and seasonal quest are stored locally. They do not require a server migration.
