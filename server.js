@@ -556,8 +556,8 @@ app.get("/api/health", (_req, res) => {
     openrouter: Boolean(process.env.AI_API_KEY),
     gemini: Boolean(process.env.GEMINI_API_KEY),
     groq: Boolean(process.env.GROQ_API_KEY),
-    // Galaxy Keys: ключ у каждого пользователя свой; «настроено» = сервер умеет безопасно его хранить.
-    "galaxy-keys": galaxyKeys.isEnabled(pool)
+    // Один общий ключ Galaxy Keys хранится только в Environment основного сервера Render.
+    "galaxy-keys": galaxyKeys.isEnabled()
   };
   res.json({
     service: "Galaxy AI server",
@@ -571,7 +571,7 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
-// Личный ключ Galaxy Keys: статус, сохранение, удаление (только для вошедшего пользователя).
+// Статус единого серверного подключения Galaxy Keys.
 galaxyKeys.registerRoutes(app, { pool, requireUser });
 
 app.get("/api/memory", requireUser, async (req, res) => {
@@ -591,7 +591,7 @@ app.delete("/api/memory/:id", requireUser, async (req, res) => {
   catch { res.status(500).json({ error: "Не удалось удалить воспоминание." }); }
 });
 
-app.post("/api/chat", async (req, res) => {
+app.post("/api/chat", requireUser, async (req, res) => {
   const message = String(req.body.message || "").trim();
   const mode = req.body.mode === "offline" ? "offline" : "online";
   const attachments = Array.isArray(req.body.attachments) ? req.body.attachments : [];
@@ -599,8 +599,7 @@ app.post("/api/chat", async (req, res) => {
   const attachmentBytes = attachments.reduce((sum, file) => sum + (file && typeof file.data === "string" ? file.data.length : 0), 0);
   if (attachmentBytes > 13_000_000) return res.status(413).json({ error: "Общий размер вложений слишком большой. Отправь меньше файлов." });
   const useMemory = req.body.useMemory !== false;
-  const requestedProvider = String(req.body.provider || "").trim().toLowerCase();
-  if (requestedProvider && !["openrouter", "gemini", "groq", "galaxy-keys"].includes(requestedProvider)) return res.status(400).json({ error: "Неизвестный API-провайдер." });
+  const requestedProvider = "galaxy-keys"; // Единственный онлайн-провайдер для всех чатов.
   if (!message && !attachments.length) return res.status(400).json({ error: "Напиши сообщение или прикрепи файл." });
   if (message.length > 8000) return res.status(400).json({ error: "Сообщение слишком длинное." });
   for (const file of attachments) {
@@ -617,52 +616,15 @@ app.post("/api/chat", async (req, res) => {
     }
     if (requestedProvider === "galaxy-keys") {
       try {
-        const viaKeys = await galaxyKeys.chat({ pool, userId: req.user?.sub || null, message, memories, attachments, useMemory });
+        const viaKeys = await galaxyKeys.chat({ message, history: Array.isArray(req.body.history) ? req.body.history : [], memories, attachments, useMemory });
         return res.json({ reply: viaKeys.reply, images: [], mode: "online", provider: "Galaxy Keys" });
       } catch (keysError) {
-        // Galaxy Keys остаётся основным провайдером. Резерв используем только
-        // при временной недоступности/лимите, но не при отсутствии или неверном личном ключе.
-        const canFallback = keysError && keysError.galaxyKeys &&
-          [429, 502, 503].includes(Number(keysError.status));
-        if (!canFallback) throw keysError;
-
-        const fallbacks = ["gemini", "openrouter", "groq"].filter(provider => {
-          if (provider === "gemini") return Boolean(process.env.GEMINI_API_KEY);
-          if (provider === "openrouter") return Boolean(process.env.AI_API_KEY);
-          if (provider === "groq") return Boolean(process.env.GROQ_API_KEY);
-          return false;
-        });
-
-        let lastFallbackError = null;
-        for (const fallbackProvider of fallbacks) {
-          try {
-            const fallbackResult = await onlineReply(
-              message, memories, attachments, useMemory, req.user?.sub || null, fallbackProvider
-            );
-            if (fallbackResult !== null) {
-              const normalized = typeof fallbackResult === "string"
-                ? { reply: fallbackResult, images: [] }
-                : fallbackResult;
-              return res.json({
-                ...normalized,
-                mode: "online",
-                provider: ({ gemini: "Gemini", openrouter: "OpenRouter", groq: "Groq" })[fallbackProvider],
-                fallbackFrom: "Galaxy Keys"
-              });
-            }
-          } catch (fallbackError) {
-            lastFallbackError = fallbackError;
-            console.error("AI fallback error:", fallbackProvider, fallbackError.status || "unknown", fallbackError.message);
-          }
-        }
-        // If every backup failed, report the last actual provider failure instead
-        // of hiding it behind the generic Galaxy Keys error.
-        throw lastFallbackError || keysError;
+        throw keysError;
       }
     }
     const result = await onlineReply(message, memories, attachments, useMemory, req.user?.sub || null, requestedProvider);
     if (result === null) {
-      return res.json({ reply: "Онлайн-модель ещё не подключена. Проверь API-ключ выбранного провайдера в переменных окружения сервера.", mode: "offline-fallback", images: [] });
+      return res.json({ reply: "Galaxy Keys не настроен. Проверь общий API-ключ в Environment Render.", mode: "offline-fallback", images: [] });
     }
     const normalized = typeof result === "string" ? { reply: result, images: [] } : result;
     res.json({ ...normalized, mode: "online" });
