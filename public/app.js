@@ -18,27 +18,164 @@ function apiFetch(url, options = {}) {
   if (state.token) headers.set('Authorization', `Bearer ${state.token}`);
   return fetch(url, {...options, headers});
 }
+
+let googleClientIdPromise = null;
+let initializedGoogleClientId = '';
+let renderedGoogleClientId = '';
+let googleScriptWaitTimer = null;
+
+function extractGoogleClientId(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const nested = payload.config && typeof payload.config === 'object' ? payload.config : null;
+  const candidates = [
+    payload.googleClientId,
+    payload.google_client_id,
+    payload.googleClientID,
+    payload.clientId,
+    nested?.googleClientId,
+    nested?.google_client_id,
+    nested?.googleClientID,
+    nested?.clientId
+  ];
+  for (const value of candidates) {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed && !trimmed.includes('PASTE_')) return trimmed;
+    }
+  }
+  return '';
+}
+
+async function resolveGoogleClientId() {
+  if (googleClientIdPromise) return googleClientIdPromise;
+  googleClientIdPromise = (async () => {
+    try {
+      const response = await fetch(`${API_BASE}/api/config`, { cache: 'no-store' });
+      if (response.ok) {
+        const data = await response.json();
+        const fromServer = extractGoogleClientId(data);
+        if (fromServer) return fromServer;
+      }
+    } catch (error) {
+      console.warn('Galaxy: failed to load /api/config', error);
+    }
+
+    const fallback = typeof window.GALAXY_GOOGLE_CLIENT_ID === 'string'
+      ? window.GALAXY_GOOGLE_CLIENT_ID.trim()
+      : '';
+    if (fallback && !fallback.includes('PASTE_')) return fallback;
+    return '';
+  })().finally(() => {
+    googleClientIdPromise = null;
+  });
+  return googleClientIdPromise;
+}
+
+function waitForGoogleIdentity(timeoutMs = 15000) {
+  if (window.google?.accounts?.id) return Promise.resolve(window.google.accounts.id);
+  return new Promise((resolve, reject) => {
+    const startedAt = Date.now();
+    const intervalMs = 150;
+    const check = () => {
+      if (window.google?.accounts?.id) {
+        resolve(window.google.accounts.id);
+        return;
+      }
+      if (Date.now() - startedAt >= timeoutMs) {
+        reject(new Error('Не удалось загрузить Google Identity Services (тайм-аут 15 с).'));
+        return;
+      }
+      googleScriptWaitTimer = setTimeout(check, intervalMs);
+    };
+    check();
+  });
+}
+
 window.handleGoogleCredential = async function(response) {
-  const status = $('account-status'); status.textContent = 'Проверяю аккаунт Google…';
+  const status = $('account-status');
+  if (status) status.textContent = 'Проверяю аккаунт Google…';
   try {
-    const result = await fetch(`${API_BASE}/api/auth/google`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:response.credential})});
-    const data = await result.json(); if (!result.ok) throw new Error(data.error || 'Ошибка входа.');
-    state.token=data.token; state.user=data.user; localStorage.setItem('galaxy.authToken',state.token);
-    await loadAccountChats(); updateAccountUI(); $('account-modal').classList.add('hidden');
-  } catch(error) { status.textContent=error.message; }
+    const result = await fetch(`${API_BASE}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential: response?.credential })
+    });
+    const data = await result.json();
+    if (!result.ok) throw new Error(data.error || 'Ошибка входа.');
+    state.token = data.token;
+    state.user = data.user;
+    localStorage.setItem('galaxy.authToken', state.token);
+    await loadAccountChats();
+    updateAccountUI();
+    if (status) status.textContent = '';
+    $('account-modal')?.classList.add('hidden');
+  } catch (error) {
+    if (status) status.textContent = error.message || 'Ошибка входа через Google.';
+  }
 };
+
 async function loadAccountChats() {
   const response=await apiFetch(`${API_BASE}/api/chats`); if(!response.ok) throw new Error('Не удалось загрузить историю аккаунта.');
   const data=await response.json(); state.chats=Array.isArray(data.chats)?data.chats:[]; state.currentChatId=state.chats[0]?.id||null;
   if(!currentChat()) newChat(); renderChat(); renderHistory();
 }
+
 function updateAccountUI() { refreshGalaxyKeysStatus(); $('account-button').textContent=state.user?(state.user.name||state.user.email):'Войти'; $('sign-out').classList.toggle('hidden',!state.user); }
-function setupGoogleButton() {
-  const clientId=window.GALAXY_GOOGLE_CLIENT_ID;
-  if(!clientId||clientId.includes('PASTE_')) { $('account-status').textContent='Добавь Google Client ID в public/config.js.'; return; }
-  const draw=()=>{ if(!window.google?.accounts?.id)return false; google.accounts.id.initialize({client_id:clientId,callback:window.handleGoogleCredential}); google.accounts.id.renderButton($('google-signin'),{theme:'filled_black',size:'large',shape:'pill',text:'continue_with',width:280}); return true; };
-  if(!draw()) setTimeout(draw,1000);
+
+let setupGoogleButtonRun = 0;
+async function setupGoogleButton() {
+  const run = ++setupGoogleButtonRun;
+  const status = $('account-status');
+  const container = $('google-signin');
+  if (googleScriptWaitTimer) {
+    clearTimeout(googleScriptWaitTimer);
+    googleScriptWaitTimer = null;
+  }
+
+  const clientId = await resolveGoogleClientId();
+  if (run !== setupGoogleButtonRun) return;
+
+  if (!clientId) {
+    if (status) status.textContent = 'Google Client ID не настроен на сервере и в window.GALAXY_GOOGLE_CLIENT_ID.';
+    return;
+  }
+
+  if (status && status.textContent === 'Google Client ID не настроен на сервере и в window.GALAXY_GOOGLE_CLIENT_ID.') {
+    status.textContent = '';
+  }
+
+  try {
+    const gsi = await waitForGoogleIdentity(15000);
+    if (run !== setupGoogleButtonRun) return;
+
+    if (initializedGoogleClientId !== clientId) {
+      gsi.initialize({
+        client_id: clientId,
+        callback: window.handleGoogleCredential
+      });
+      initializedGoogleClientId = clientId;
+      renderedGoogleClientId = '';
+    }
+
+    if (container) {
+      if (renderedGoogleClientId !== clientId || !container.childElementCount) {
+        container.innerHTML = '';
+        gsi.renderButton(container, {
+          theme: 'filled_black',
+          size: 'large',
+          shape: 'pill',
+          text: 'continue_with',
+          width: 280
+        });
+        renderedGoogleClientId = clientId;
+      }
+    }
+  } catch (error) {
+    if (run !== setupGoogleButtonRun) return;
+    if (status) status.textContent = error.message || 'Не удалось инициализировать кнопку входа Google.';
+  }
 }
+
 async function initAccount() {
   $('account-button').addEventListener('click',()=>{$('account-modal').classList.remove('hidden');setupGoogleButton();});
   $('account-close').addEventListener('click',()=>$('account-modal').classList.add('hidden'));
