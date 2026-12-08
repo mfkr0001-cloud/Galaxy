@@ -161,16 +161,13 @@ $('file-input').addEventListener('change', async event => {
 
 
 let apiProviderName = 'API';
-const supportedProviders = { openrouter: 'OpenRouter', gemini: 'Gemini', groq: 'Groq', 'galaxy-keys': 'Galaxy Keys' };
-function selectedAIProvider() { return localStorage.getItem('galaxy.aiProvider') || 'galaxy-keys'; }
-function updateProviderSettingStatus(data) {
-  const provider = selectedAIProvider();
-  const configured = data?.providerConfigured?.[provider];
-  const label = supportedProviders[provider] || provider;
+const supportedProviders = { 'galaxy-keys': 'Galaxy Keys' };
+function selectedAIProvider() { return 'galaxy-keys'; }
+function updateProviderSettingStatus() {
   const status = $('provider-setting-status');
-  if (status && provider === 'galaxy-keys') status.textContent = configured === false ? 'Galaxy Keys: сервер не умеет хранить ключи (не задан GALAXY_KEYS_ENCRYPTION_SECRET в Render).' : 'Galaxy Keys выбран. Нужны вход через Google и личный ключ — добавь его ниже.';
-  else if (status) status.textContent = configured === false ? `${label}: ключ API ещё не добавлен в Render. Выбор сохранён, но запросы не заработают до настройки ключа.` : `${label} выбран. Переключение применяется к следующим сообщениям.`;
+  if (status) status.textContent = 'Единый ИИ: Galaxy Keys. Все чаты используют один общий серверный аккаунт.';
 }
+
 let apiRetryAt = 0;
 let apiCountdownTimer = null;
 function setApiStatus(message, type = '') {
@@ -263,78 +260,37 @@ function checkBothServers() {
 // ===== Личный ключ Galaxy Keys: статус берётся с сервера Galaxy, ключ в браузере не хранится =====
 const GALAXY_KEYS_TIMEOUT_MS = 25000;
 function galaxyKeysStatusText(data) {
-  const hint = data && data.hint ? ` (${data.hint})` : '';
-  switch (data && data.status) {
-    case 'not_configured': return { text: 'Ключ не добавлен.', type: '' };
-    case 'connected': return { text: `Ключ подключён${hint}.`, type: 'ok' };
-    case 'limit': return { text: `Ключ подключён${hint}, но лимит запросов Galaxy Keys исчерпан.`, type: 'warning' };
-    case 'invalid': return { text: `Ошибка авторизации: Galaxy Keys не принял ключ${hint}. Добавь новый ключ.`, type: 'error' };
-    case 'unavailable': return { text: `Ключ сохранён${hint}, но сервер Galaxy Keys сейчас недоступен — статус не проверен.`, type: 'warning' };
-    case 'disabled': return { text: 'Хранение ключей не настроено на сервере (нужна переменная GALAXY_KEYS_ENCRYPTION_SECRET в Render).', type: 'error' };
-    case 'login_required': return { text: 'Войди через Google, чтобы добавить личный ключ.', type: '' };
-    default:
-      return { text: data && data.reason === 'decrypt' ? 'Ошибка проверки: сохранённый ключ не удалось прочитать. Добавь его заново.' : 'Ошибка проверки ключа. Попробуй позже.', type: 'error' };
+  switch (data?.status) {
+    case 'connected': return { text: 'Galaxy Keys подключён. Все чаты используют общий аккаунт.', type: 'ok' };
+    case 'not_configured': return { text: 'Общий API-ключ Galaxy Keys не добавлен в Environment основного сервера Render.', type: 'error' };
+    case 'invalid': return { text: 'Galaxy Keys отклонил общий API-ключ. Проверь переменную GALAXY_KEYS_API_KEY в Render.', type: 'error' };
+    case 'limit': return { text: 'Общий лимит Galaxy Keys исчерпан.', type: 'warning' };
+    case 'unavailable': return { text: 'Сервер Galaxy Keys временно недоступен.', type: 'warning' };
+    default: return { text: 'Не удалось проверить подключение Galaxy Keys.', type: 'error' };
   }
 }
 function showGalaxyKeysStatus(data) {
   const el = $('galaxy-keys-key-status');
   const view = galaxyKeysStatusText(data);
-  if (el) { el.textContent = view.text; el.dataset.state = view.type || (data && data.status) || ''; }
+  if (el) { el.textContent = view.text; el.dataset.state = view.type || ''; }
   return data;
 }
 let galaxyKeysRun = 0;
-async function refreshGalaxyKeysStatus({ verify = false } = {}) {
+async function refreshGalaxyKeysStatus() {
   const run = ++galaxyKeysRun;
-  if (!state.token) return showGalaxyKeysStatus({ status: 'login_required' });
   const el = $('galaxy-keys-key-status');
-  if (el && verify) el.textContent = 'Проверяю ключ…';
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), GALAXY_KEYS_TIMEOUT_MS);
-  let data;
+  if (el) el.textContent = 'Проверяю общий аккаунт Galaxy Keys…';
   try {
-    const response = await apiFetch(`${API_BASE}/api/galaxy-keys/status${verify ? '?verify=1' : ''}`, { signal: controller.signal, cache: 'no-store' });
-    data = await response.json();
-    if (response.status === 401) data = { status: 'login_required' };
-    else if (!response.ok) data = { status: 'error' };
+    const response = await apiFetch(`${API_BASE}/api/galaxy-keys/status`, { cache: 'no-store' });
+    const data = await response.json();
+    if (run !== galaxyKeysRun) return data;
+    return showGalaxyKeysStatus(data);
   } catch {
-    data = { status: 'error' };
-  } finally {
-    clearTimeout(timer);
-  }
-  if (run !== galaxyKeysRun) return data; // пришёл более новый запрос
-  return showGalaxyKeysStatus(data);
-}
-async function saveGalaxyKeysKey() {
-  const input = $('galaxy-keys-key'), button = $('save-galaxy-keys-key'), el = $('galaxy-keys-key-status');
-  if (!input || !button) return;
-  const key = input.value.trim();
-  if (!state.token) return showGalaxyKeysStatus({ status: 'login_required' });
-  if (!key) { if (el) { el.textContent = 'Вставь ключ Galaxy Keys (Galaxy_…AI).'; el.dataset.state = 'error'; } return; }
-  button.disabled = true;
-  if (el) { el.textContent = 'Проверяю и сохраняю ключ…'; el.dataset.state = ''; }
-  input.value = ''; // секрет не остаётся в поле ввода
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), GALAXY_KEYS_TIMEOUT_MS);
-  try {
-    const response = await apiFetch(`${API_BASE}/api/galaxy-keys/key`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }), signal: controller.signal });
-    let data = null;
-    try { data = await response.json(); } catch { data = null; }
-    if (response.ok) {
-      // Ответ PUT — это результат реальной проверки на Galaxy Keys; но показываем состояние, прочитанное с сервера заново.
-      await refreshGalaxyKeysStatus();
-    } else if (el) {
-      el.textContent = (data && data.error) || 'Ошибка проверки: не удалось сохранить ключ.';
-      el.dataset.state = 'error';
-    }
-  } catch {
-    if (el) { el.textContent = 'Ошибка проверки: нет связи с сервером Galaxy. Ключ не сохранён.'; el.dataset.state = 'error'; }
-  } finally {
-    clearTimeout(timer);
-    button.disabled = false;
-    refreshApiStatus();
+    const data = { status: 'unavailable' };
+    if (run === galaxyKeysRun) showGalaxyKeysStatus(data);
+    return data;
   }
 }
-$('save-galaxy-keys-key')?.addEventListener('click', saveGalaxyKeysKey);
 
 let apiStatusRun = 0;
 async function refreshApiStatus() {
@@ -416,7 +372,7 @@ $('chat-form').addEventListener('submit', async event => {
         ? 'В офлайн-режиме анализ файлов и изображений недоступен. Переключись в онлайн, чтобы отправить вложения выбранной модели.'
         : localPreparedReply(message), images: [] };
     } else {
-      const response = await apiFetch(`${API_BASE}/api/chat`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ message: message || 'Проанализируй прикреплённые файлы.', mode:'online', provider:selectedAIProvider(), attachments, useMemory: localStorage.getItem('galaxy.useMemory') !== 'false' }) });
+      const response = await apiFetch(`${API_BASE}/api/chat`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ message: message || 'Проанализируй прикреплённые файлы.', mode:'online', history:(currentChat()?.messages || []).slice(0,-1).slice(-20).map(item=>({role:item.role,text:item.text})), attachments, useMemory: localStorage.getItem('galaxy.useMemory') !== 'false' }) });
       data = await response.json();
       if (!response.ok) {
         if (response.status === 429) showApiCooldown(data.retryAt, data.provider || apiProviderName, data.error || 'Провайдер ограничил запросы.');
@@ -451,11 +407,11 @@ $('memory-form').addEventListener('submit', async event => { event.preventDefaul
 
 function loadSettings() {
   refreshGalaxyKeysStatus({ verify: true });
-  $('ai-provider-setting').value=selectedAIProvider(); $('theme-setting').value=localStorage.getItem('galaxy.theme')||'dark'; $('accent-setting').value=localStorage.getItem('galaxy.accent')||'purple'; $('speak-setting').checked=localStorage.getItem('galaxy.speak')==='true'; $('memory-setting').checked=localStorage.getItem('galaxy.useMemory')!=='false'; $('default-mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').value=$('default-mode').value; $('recognition-language').value=localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU'; $('voice-rate').value=localStorage.getItem('galaxy.voiceRate')||'1';
+  $('theme-setting').value=localStorage.getItem('galaxy.theme')||'dark'; $('accent-setting').value=localStorage.getItem('galaxy.accent')||'purple'; $('speak-setting').checked=localStorage.getItem('galaxy.speak')==='true'; $('memory-setting').checked=localStorage.getItem('galaxy.useMemory')!=='false'; $('default-mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').value=$('default-mode').value; $('recognition-language').value=localStorage.getItem('galaxy.recognitionLanguage')||'ru-RU'; $('voice-rate').value=localStorage.getItem('galaxy.voiceRate')||'1';
   if ('speechSynthesis' in window) { const voices=speechSynthesis.getVoices(); const select=$('voice-setting'); const saved=localStorage.getItem('galaxy.voice')||''; select.innerHTML='<option value="">Системный голос</option>'; voices.forEach(v=>{const option=document.createElement('option');option.value=v.name;option.textContent=`${v.name} (${v.lang})`;select.append(option);}); select.value=saved; }
 }
 function applyAppearance(){ document.body.classList.toggle('light',localStorage.getItem('galaxy.theme')==='light'); document.body.classList.remove('accent-blue','accent-pink','accent-green'); const accent=localStorage.getItem('galaxy.accent'); if(accent&&accent!=='purple')document.body.classList.add(`accent-${accent}`); }
-$('ai-provider-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.aiProvider',e.target.value);refreshApiStatus();}); $('theme-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.theme',e.target.value);applyAppearance();}); $('accent-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.accent',e.target.value);applyAppearance();}); $('speak-setting').addEventListener('change',e=>localStorage.setItem('galaxy.speak',String(e.target.checked))); $('memory-setting').addEventListener('change',e=>localStorage.setItem('galaxy.useMemory',String(e.target.checked))); $('default-mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('mode').value=e.target.value;}); $('mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('default-mode').value=e.target.value;}); $('voice-setting').addEventListener('change',e=>localStorage.setItem('galaxy.voice',e.target.value)); $('recognition-language').addEventListener('change',e=>localStorage.setItem('galaxy.recognitionLanguage',e.target.value)); $('voice-rate').addEventListener('input',e=>localStorage.setItem('galaxy.voiceRate',e.target.value));
+$('theme-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.theme',e.target.value);applyAppearance();}); $('accent-setting').addEventListener('change',e=>{localStorage.setItem('galaxy.accent',e.target.value);applyAppearance();}); $('speak-setting').addEventListener('change',e=>localStorage.setItem('galaxy.speak',String(e.target.checked))); $('memory-setting').addEventListener('change',e=>localStorage.setItem('galaxy.useMemory',String(e.target.checked))); $('default-mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('mode').value=e.target.value;}); $('mode').value=localStorage.getItem('galaxy.mode')||'online'; $('mode').addEventListener('change',e=>{localStorage.setItem('galaxy.mode',e.target.value);$('default-mode').value=e.target.value;}); $('voice-setting').addEventListener('change',e=>localStorage.setItem('galaxy.voice',e.target.value)); $('recognition-language').addEventListener('change',e=>localStorage.setItem('galaxy.recognitionLanguage',e.target.value)); $('voice-rate').addEventListener('input',e=>localStorage.setItem('galaxy.voiceRate',e.target.value));
 function speechPlainText(text) {
   return String(text || '').replace(/```[\s\S]*?```/g, ' Блок кода. ').replace(/`([^`]+)`/g, '$1').replace(/!\[[^\]]*\]\([^)]*\)/g, ' Изображение. ').replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1').replace(/https?:\/\/\S+/g, ' ссылка ').replace(/[#>*_~]/g, '').replace(/\s+/g, ' ').trim();
 }
